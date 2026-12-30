@@ -90,30 +90,23 @@ We bundle **140 verified permissive audio recordings** in `public/samples/`:
 
 ---
 
-## 5. Known Limitations & Recommended Next Batch of Upgrades (v4 Roadmap)
+## 5. Shipped in v4 (Completed)
 
-Prioritized by highest musical & experiential impact:
+All 6 high-impact v4 upgrades have now been implemented, unit-tested (`12/12` Vitest specs), and verified in desktop & mobile browsers:
 
-### Batch 4A — Deep Musical & Compositional Intelligence
-1. **True Motif-Driven Counterpoint & Call-and-Response Between Voices (`src/audio/core/motif.ts`, `player.ts`):**
-   - Currently the Viterbi melody plays on a single lead voice (`piano` or `clarinet` or `strings`). Adding a **secondary answering counter-melody** (e.g., cello or clarinet gently echoing an inverted or transposed 2-note fragment of the piano's motif during phrase rests, `breathBefore` gaps, or long 9s chords) will elevate Vesper from "chord progression + top line" to true chamber-ensemble conversation.
-2. **Multi-Stop Form Variety & Macro Evening Pacing (`src/audio/core/composer.ts`, `arc.ts`):**
-   - Currently every stop runs a full 15–21 chord cycle at roughly equal length. Adding a **Macro-Evening Arc** across multi-stop journeys (Stop I gentle exposition → Stop II deeper harmonic exploration / climax → Stop III intimate reflective return with a **Proustian harmonic quote** of Stop I's opening progression) will make 20–45 minute listening sessions feel like a cohesive album rather than consecutive independent pieces.
-3. **Harmonic Secondary Dominants & Borrowed Modal Interchange Grammar (`src/audio/core/grammar.ts`):**
-   - Expand `buildPalette` with tasteful applied dominants (`V/iv`, `V/♭VI` with soft 9th/sus4 voicings) and Dorian/Aeolian cross-borrowing gated by `chromaticism` and `cadenceStyle === 'classical'`, giving Max Richter / Joep Beving peak phrases richer harmonic pull without breaking LIL or voice-leading parsimony.
+1. **Stereo Tape Wow & Flutter Bus (`src/audio/engine/bus.ts`):** Dual modulated short L/R delays (`8.5ms` / `9.2ms`) driven by decorrelated `0.31 Hz` / `0.29 Hz` wow LFOs + `4.1 Hz` micro-flutter scaled smoothly by `RoomSpace.tapeWow` inside `updateSpace`.
+2. **Live Atlas "Glide-to-Morph" (`glideEveningToSpot` in `composer.ts`, `App.tsx`):** Clicking or dragging on the Topographic Harmonic Atlas while playing or Held preserves `0..curIdx` verbatim and smoothly appends a genuine 2-chord Pivot Modulation Bridge into the new soundworld (updating `prevStructuralRef` + `skipNextSyncRef` atomically so playback never resets!).
+3. **Chamber Counter-Melody Call-and-Response (`motif.ts`, `critic.ts`, `player.ts`):** Generates gentle lower-register (`MIDI 52..64`) inverted 2-note motif echoes (`role: 'answer'`) in the second half of contemplative chords (`>= 5.6s`) routed to complementary chamber voices (clarinet/cello answering piano, or soft `pp` piano answering strings), while `critic.ts` evaluates `melStepPct` strictly along `role !== 'answer'`.
+4. **Macro-Evening Album Arc & Applied Secondary Dominants (`composer.ts`, `grammar.ts`):** Multi-stop evenings follow a full album arc (`Exposition → Deeper Climax → Intimate Reflective Return` with Proustian opening-chord quote on final callback), and `buildPalette` adds tasteful applied dominants (`V/iv`, `V/♭VI`) when `leadingTone > 0.32` or `chromaticism > 0.42`.
+5. **Interactive Landscape Medallion Mixer, PWA Offline Cache & Media Session (`landscape.ts`, `LandView.tsx`, `public/sw.js`, `App.tsx`):** Clicking any circular instrument medallion or mobile pill toggles Mute/Restore in-place (`Shift+Click` Solos/Unsolos), `sw.js` (`vesper-v4`) caches `/samples/*.mp3`, `/shimmer-worklet.js`, and `/icons/` cache-first for offline playback, and `navigator.mediaSession` exposes lock-screen Play/Pause/Next controls.
+6. **1:1 Offline WAV Export Parity (`player.ts`):** `renderOfflineWav` automates `bus.updateSpace(st.space, 0.08 + st.startSec)` across every Journey Stop and attaches `shimmer-worklet.js` on `OfflineAudioContext` when supported.
 
-### Batch 4B — Studio Audio Engine & Acoustics
-4. **True Stereo Tape Wow/Flutter & Micro-Pitch Drift Bus (`src/audio/engine/bus.ts`):**
-   - `RoomSpace.tapeWow` is currently defined on every world (`0.14–0.34`) and interpolated on the Atlas, but **not yet wired to an audio DSP node in `bus.ts`!** Adding a subtle modulated short stereo delay (`6–10ms` base delay modulated by two slow incommensurate LFOs at `0.31 Hz` wow + `4.2 Hz` micro-flutter scaled by `space.tapeWow`) will immediately bring *Tape Clarinet*, *Sunlit Memory*, and *Stillwater Haze* to life with authentic reel-to-reel warmth.
-5. **True Salamander `v8` (`mp/mf`) Layer + Release Resonance Samples (`samples.ts`, `voices.ts`):**
-   - We already proved `sfzinstruments/SalamanderGrandPiano` works cleanly via `gh api` (CC-BY-3.0). Adding a third middle velocity layer (`v6` or `v8`) or Salamander's dedicated **chromatic hammer-release & string-resonance samples** (`rel*.flac`) would create a full 3-layer studio piano rivaling desktop VSTs, while keeping total download lean via lazy velocity-layer streaming.
-6. **Offline WAV Export Parity with Granular Shimmer & Stop Space Automation (`player.ts`, `bus.ts`):**
-   - Currently `renderOfflineWav` uses `evening.stops[0].space` for the whole export and falls back to bandpassed shimmer. Scheduling `bus.updateSpace(st.space, 0.08 + st.startSec)` across stops and adding a lightweight offline granular shimmer render pass (or registering `shimmer-worklet.js` on `OfflineAudioContext` where supported) will make exported WAVs match live playback 1:1.
+---
 
-### Batch 4C — Tactile Instrument & UX Polish
-7. **Live Interactive Atlas Drag-to-Morph (Zero Reset While Playing / Held):**
-   - Currently releasing a drag on the Atlas triggers a structural reset (`setEvening(fresh, 0)`). Adding a **"Glide" vs "Jump"** (or smooth cross-stop pivot morph when dragging `< 220` atlas units while playing/held!) lets listeners slowly drift across the Atlas in real time — smoothly crossfading room reverb, instrument mix, and upcoming harmonies into a new soundworld with a live 2-chord Pivot Bridge instead of restarting at `0:00`!
-8. **Click-to-Revoice / Individual Voice Solo-Mute on Landscape Medallions (`LandView.tsx`, `landscape.ts`):**
-   - Make the 4 circular instrument medallions on the Land view interactive (click a medallion to gently swell/solo or mute that voice, hover to see its live MIDI pitch & role), turning the landscape itself into a tactile mixer without opening the Studio drawer.
-9. **PWA Offline Sample Caching & Audio-Session Media Controls (`public/sw.js`, `App.tsx`):**
-   - Upgrade `public/sw.js` with cache-first stale-while-revalidate caching for `/vesper/samples/*.mp3` and `/vesper/shimmer-worklet.js` (so returning mobile sessions start instantaneously offline on airplanes!), and wire the browser **Media Session API** (`navigator.mediaSession`) so lock-screen Play/Pause and active world/key metadata work natively on iOS & Android.
+## 6. Ideas for Future v5 Exploration
+
+- **3rd Mid-Velocity Piano Layer + Release Resonance Samples:** Pull Salamander Grand `v7` (`mp/mf`) and chromatic key-release samples (`rel*.flac`, CC-BY-3.0) via lazy velocity-layer streaming.
+- **Custom User World Presets & Local Album Playlist Queue:** Let listeners bookmark custom Atlas coordinates + Gravity/Voice snapshots as named personal soundworlds and sequence multi-world evenings.
+- **Web Audio Real-Time Spectral Air / Room Noise Floor:** Subtle vinyl/tape room tone gated strictly to `isPlaying` (zero noise when paused!) for ultra-close *Midnight Felt* and *Tape Clarinet* sessions.
+- **MIDI Input Live Harmony Companion:** Allow playing a MIDI keyboard over Vesper so Vesper detects the incoming chord and gently accompanies with strings, shimmer, and harmonic theory readouts.
+

@@ -652,6 +652,30 @@ export class VesperPlayer {
   ): void {
     const delayMs = live && ctx instanceof AudioContext ? Math.max(0, (when - ctx.currentTime) * 1000) : 0;
 
+    // Chamber Call-and-Response Counter-Melody: route answering voice to a complementary acoustic instrument!
+    if (n.role === 'answer') {
+      if (mix.piano > 0.22 && mix.clarinet > 0.25) {
+        const v = n.vel * mix.clarinet * 0.82;
+        triggerHeldVoice(ctx, bus, this.bank, 'clarinet', when, n.midi, n.dur * 1.15, v, -0.24, true);
+        if (live) this.bumpVoice('clarinet', v);
+      } else if (mix.strings > 0.22) {
+        const v = n.vel * mix.strings * 0.82;
+        triggerHeldVoice(ctx, bus, this.bank, 'strings', when, n.midi, n.dur * 1.25, v, 0.32, true);
+        if (live) this.bumpVoice('strings', v);
+      } else if (mix.piano > 0.22) {
+        // Whisper-soft Salamander pp answering phrase in left-hand tenor register
+        const v = n.vel * mix.piano * 0.62;
+        triggerPiano(ctx, bus, this.bank, when, n.midi, n.dur * 1.2, v, -0.2, false, Math.max(0.72, chord.intimacy), this.hitCounter++);
+        if (live) this.bumpVoice('piano', v);
+      } else if (mix.glass > 0.22) {
+        const v = n.vel * mix.glass * 0.72;
+        triggerHeldVoice(ctx, bus, this.bank, 'glass', when, n.midi + 12, n.dur * 1.2, v, -0.3, false);
+        if (live) this.bumpVoice('glass', v);
+      }
+      if (live) this.midi.sendNote(n.midi, n.vel * 0.75, n.dur, delayMs, 3);
+      return;
+    }
+
     if (mix.piano > 0.22) {
       const v = n.vel * mix.piano * 1.1;
       triggerPiano(ctx, bus, this.bank, when, n.midi, n.dur * 1.18, v, 0.14, true, chord.intimacy, this.hitCounter++);
@@ -682,12 +706,21 @@ export class VesperPlayer {
     }
   }
 
-  /** Renders the entire composed evening to a lossless 44.1 kHz 16-bit stereo WAV Blob. */
+  /** Renders the entire composed evening to a lossless 44.1 kHz 16-bit stereo WAV Blob with live space & shimmer parity! */
   async renderOfflineWav(evening: ComposedEvening): Promise<Blob> {
     const rate = 44100;
     const totalSec = Math.min(evening.totalSec + 4.5, 420);
     const off = new OfflineAudioContext(2, Math.ceil(totalSec * rate), rate);
     const bus = createAcousticBus(off, evening.stops[0].space, 0.9);
+
+    // Attach granular shimmer worklet on OfflineAudioContext when supported for 1:1 studio parity!
+    await bus.attachShimmerWorklet(this.baseUrl);
+
+    // Automate room acoustics, echo, shimmer & tape wow smoothly across every Journey Stop
+    for (const st of evening.stops) {
+      if (st.startSec > totalSec - 2) break;
+      if (st.index > 0) bus.updateSpace(st.space, 0.08 + st.startSec);
+    }
 
     for (const c of evening.chords) {
       if (c.at > totalSec - 2) break;

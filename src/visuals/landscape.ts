@@ -61,6 +61,15 @@ function hash(n: number, salt: number): number {
 
 const RIDGE_SAMPLES = 96;
 
+export interface MedallionHit {
+  voice: VoiceKey;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  isCircle: boolean;
+}
+
 export interface LandscapeVisualState {
   initialized: boolean;
   lastFrameSec: number;
@@ -76,6 +85,8 @@ export interface LandscapeVisualState {
   badgeY: [number, number, number, number];
   /** Smoothed normalized ridge heights [0..1] across screen X so Gravity morphs smoothly! */
   ridgeNorm: [Float32Array, Float32Array, Float32Array, Float32Array];
+  /** Interactive hit targets for the 4 active voice medallions. */
+  medallions: MedallionHit[];
 }
 
 export function createLandscapeState(): LandscapeVisualState {
@@ -103,7 +114,19 @@ export function createLandscapeState(): LandscapeVisualState {
       new Float32Array(RIDGE_SAMPLES),
       new Float32Array(RIDGE_SAMPLES),
     ],
+    medallions: [],
   };
+}
+
+export function hitTestMedallion(state: LandscapeVisualState, x: number, y: number): VoiceKey | null {
+  for (const m of state.medallions) {
+    if (m.isCircle) {
+      if (Math.hypot(x - m.x, y - m.y) <= m.w + 4) return m.voice;
+    } else if (x >= m.x && x <= m.x + m.w && y >= m.y && y <= m.y + m.h) {
+      return m.voice;
+    }
+  }
+  return null;
 }
 
 export interface LandscapeRenderOpts {
@@ -113,6 +136,8 @@ export interface LandscapeRenderOpts {
   voiceLevels: Record<VoiceKey, number>;
   loopRange?: { startSec: number; endSec: number } | null;
   holdActive?: boolean;
+  mutedVoices?: ReadonlySet<VoiceKey>;
+  hoveredVoice?: VoiceKey | null;
   state: LandscapeVisualState;
   gravityBias?: number;
 }
@@ -838,15 +863,17 @@ export function renderLandscape(canvas: HTMLCanvasElement, opts: LandscapeRender
   c.lineTo(nowX, h * 0.96);
   c.stroke();
 
+  const mutedVoices = opts.mutedVoices;
+  const hoveredVoice = opts.hoveredVoice ?? null;
   const activeVoices = [...VOICE_KEYS]
-    .filter((k) => curStop.mix[k] > 0.08)
-    .sort((a, b) => curStop.mix[b] - curStop.mix[a])
+    .filter((k) => curStop.mix[k] > 0.08 || mutedVoices?.has(k))
+    .sort((a, b) => (mutedVoices?.has(b) ? 0.95 : curStop.mix[b]) - (mutedVoices?.has(a) ? 0.95 : curStop.mix[a]))
     .slice(0, 4);
   while (activeVoices.length < 4) activeVoices.push('sub');
   const ridgeVoices = [...activeVoices].reverse(); // bottom (0) -> top (3)
 
-  const topBound = h * 0.25;
-  const botBound = h * (isMobile ? 0.84 : 0.76);
+  const topBound = h * 0.24;
+  const botBound = h * (isMobile ? 0.84 : 0.71);
   const minGap = isMobile ? 42 : 66;
   const targetYs = [0, 1, 2, 3].map((k) => clamp(ridgeYAtX(k, nowX), topBound, botBound));
   for (let pass = 0; pass < 14; pass++) {
@@ -857,7 +884,6 @@ export function renderLandscape(canvas: HTMLCanvasElement, opts: LandscapeRender
         targetYs[i + 1] -= gap * 0.5;
       }
     }
-    // Keep within vertical stage bounds while preserving spacing
     if (targetYs[0] > botBound) {
       const shift = targetYs[0] - botBound;
       for (let i = 0; i < 4; i++) targetYs[i] -= shift;
@@ -872,48 +898,63 @@ export function renderLandscape(canvas: HTMLCanvasElement, opts: LandscapeRender
     state.badgeY[k] = state.badgeY[k] === 0 ? clampedY : lerp(state.badgeY[k], clampedY, alpha * 1.4);
   }
 
+  state.medallions = [];
+
   for (let k = 0; k < 4; k++) {
     const y = state.badgeY[k];
     const vk = ridgeVoices[k];
-    const liveAmp = voiceLevels[vk] ?? 0;
+    const isMuted = !!mutedVoices?.has(vk);
+    const isHovered = hoveredVoice === vk;
+    const liveAmp = isMuted ? 0 : voiceLevels[vk] ?? 0;
     const meta = VOICE_META[vk];
 
     // Glowing white-core playhead bead
     const beadGlow = c.createRadialGradient(nowX, y, 1, nowX, y, 11 + liveAmp * 5);
-    beadGlow.addColorStop(0, '#fffdf8');
-    beadGlow.addColorStop(0.35, rgb(crestCols[k], 0.82));
+    beadGlow.addColorStop(0, isMuted ? 'rgba(200,206,216,0.45)' : '#fffdf8');
+    beadGlow.addColorStop(0.35, rgb(crestCols[k], isMuted ? 0.22 : 0.82));
     beadGlow.addColorStop(1, rgb(crestCols[k], 0));
     c.fillStyle = beadGlow;
     c.beginPath();
     c.arc(nowX, y, 11 + liveAmp * 5, 0, Math.PI * 2);
     c.fill();
 
-    c.fillStyle = '#fffdf8';
+    c.fillStyle = isMuted ? 'rgba(180,188,204,0.45)' : '#fffdf8';
     c.beginPath();
     c.arc(nowX, y, 3.3 + liveAmp * 1.1, 0, Math.PI * 2);
     c.fill();
 
     if (!isMobile) {
-      // Desktop: Circular Frosted Glass Medallion + Vector Icon + Label Below (matches land_view_upgrade_desktop!)
       const mx = nowX + 34;
       const mr = 17.5;
-      c.fillStyle = 'rgba(13,18,30,0.72)';
+      state.medallions.push({ voice: vk, x: mx, y, w: mr, h: mr, isCircle: true });
+
+      c.fillStyle = isHovered ? 'rgba(24,32,50,0.88)' : 'rgba(13,18,30,0.72)';
       c.beginPath();
       c.arc(mx, y, mr, 0, Math.PI * 2);
       c.fill();
-      c.strokeStyle = rgb(crestCols[k], 0.34 + liveAmp * 0.56);
-      c.lineWidth = 1.25;
+      c.strokeStyle = isMuted
+        ? 'rgba(160,170,188,0.28)'
+        : rgb(crestCols[k], isHovered ? 0.92 : 0.34 + liveAmp * 0.56);
+      c.lineWidth = isHovered ? 1.7 : 1.25;
       c.stroke();
 
-      drawVoiceIcon(c, vk, mx, y, rgb(crestCols[k], 0.95));
+      drawVoiceIcon(c, vk, mx, y, isMuted ? 'rgba(160,170,188,0.38)' : rgb(crestCols[k], 0.95));
+
+      if (isMuted) {
+        c.strokeStyle = 'rgba(217,146,112,0.82)';
+        c.lineWidth = 1.4;
+        c.beginPath();
+        c.moveTo(mx - 10, y - 10);
+        c.lineTo(mx + 10, y + 10);
+        c.stroke();
+      }
 
       c.font = '500 12px "Outfit Variable", system-ui, sans-serif';
       c.textAlign = 'center';
       c.textBaseline = 'top';
-      c.fillStyle = 'rgba(242,237,228,0.92)';
+      c.fillStyle = isMuted ? 'rgba(160,170,188,0.52)' : 'rgba(242,237,228,0.92)';
       c.fillText(meta.short, mx, y + mr + 4);
     } else {
-      // Mobile: Frosted Glass Pill + 5-Dot Live Energy Meter (matches land_view_upgrade_mobile!)
       c.font = '500 12px "Outfit Variable", system-ui, sans-serif';
       c.textAlign = 'left';
       c.textBaseline = 'middle';
@@ -921,19 +962,20 @@ export function renderLandscape(canvas: HTMLCanvasElement, opts: LandscapeRender
       const bx = nowX + 12;
       const bw = Math.max(78, tw + 20);
       const bh = 32;
-      c.fillStyle = 'rgba(14,19,31,0.78)';
+      state.medallions.push({ voice: vk, x: bx, y: y - bh * 0.5, w: bw, h: bh, isCircle: false });
+
+      c.fillStyle = isMuted ? 'rgba(14,19,31,0.55)' : 'rgba(14,19,31,0.78)';
       c.beginPath();
       c.roundRect(bx, y - bh * 0.5, bw, bh, 9);
       c.fill();
-      c.strokeStyle = rgb(crestCols[k], 0.28 + liveAmp * 0.48);
+      c.strokeStyle = isMuted ? 'rgba(217,146,112,0.38)' : rgb(crestCols[k], 0.28 + liveAmp * 0.48);
       c.lineWidth = 1;
       c.stroke();
 
-      c.fillStyle = '#f2ede4';
+      c.fillStyle = isMuted ? 'rgba(170,178,194,0.55)' : '#f2ede4';
       c.fillText(meta.short, bx + 10, y - 5);
 
-      // 5 live energy dots below instrument name
-      const litDots = Math.max(1, Math.round((curStop.mix[vk] * 0.65 + liveAmp * 0.45) * 5));
+      const litDots = isMuted ? 0 : Math.max(1, Math.round((curStop.mix[vk] * 0.65 + liveAmp * 0.45) * 5));
       for (let dIdx = 0; dIdx < 5; dIdx++) {
         c.fillStyle = dIdx < litDots ? rgb(crestCols[k], 0.92) : 'rgba(242,237,228,0.18)';
         c.beginPath();

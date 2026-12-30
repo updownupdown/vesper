@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { chordAtTime, composeEvening, morphEveningFrom } from './composer';
+import { chordAtTime, composeEvening, glideEveningToSpot, morphEveningFrom } from './composer';
 import { noteName } from './model';
 import { encodeWavPCM16 } from './wav';
 import { blendAtlasAt, getWorldById, WORLDS } from './worlds';
@@ -160,6 +160,50 @@ describe('Vesper music theory & generative composition core', () => {
     const avgTopClose = closeWarm.chords.reduce((s, c) => s + c.voicing[3], 0) / closeWarm.chords.length;
     expect(avgTopEth).toBeGreaterThan(avgTopClose + 5);
     expect(closeWarm.critic.lilCompliancePct).toBe(100);
+  });
+
+  it('generates lower-register chamber call-and-response counter-melody alongside smooth lead melody', () => {
+    const ev = composeEvening({
+      homeX: 475,
+      homeY: 205,
+      wanderRadius: 0,
+      seed: 1042,
+      gravityBias: 0.66,
+      modeOverride: 'auto',
+    });
+    const leads = ev.melody.filter((n) => n.role !== 'answer');
+    const answers = ev.melody.filter((n) => n.role === 'answer');
+    expect(leads.length).toBeGreaterThan(10);
+    expect(answers.length).toBeGreaterThan(4);
+    // Answering counter-melody stays warmly in cello/tenor range below lead soprano
+    expect(answers.every((n) => n.midi >= 48 && n.midi <= 67)).toBe(true);
+    expect(ev.critic.melStepPct).toBeGreaterThanOrEqual(68);
+  });
+
+  it('glides seamlessly across the Atlas via glideEveningToSpot using a real Pivot Bridge without resetting past chords', () => {
+    const felt = getWorldById('midnight-felt');
+    const orbit = getWorldById('low-orbit');
+    const opts = {
+      homeX: felt.x,
+      homeY: felt.y,
+      wanderRadius: 0.35,
+      seed: 1042,
+      gravityBias: 0.6,
+      modeOverride: 'auto' as const,
+    };
+    const orig = composeEvening(opts);
+    const liveSec = orig.chords[3].at + 2.0;
+    const glided = glideEveningToSpot(orig, liveSec, orbit.x, orbit.y, opts);
+
+    // Chords 0..3 remain 100% preserved
+    for (let i = 0; i <= 3; i++) {
+      expect(glided.chords[i].symbol).toBe(orig.chords[i].symbol);
+      expect(glided.chords[i].at).toBeCloseTo(orig.chords[i].at, 6);
+    }
+    // Chord 4 must be a genuine Pivot Modulation Bridge heading into Low Orbit (F# Aeolian)
+    expect(glided.chords[4].isPivot).toBe(true);
+    expect(glided.chords[4].at).toBeCloseTo(orig.chords[3].at + orig.chords[3].dur, 5);
+    expect(glided.critic.lilCompliancePct).toBe(100);
   });
 
   it('encodes valid PCM16 stereo WAV headers and samples', () => {

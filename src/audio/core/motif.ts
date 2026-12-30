@@ -213,8 +213,54 @@ export function composePhraseMelody(
       vel: clamp(0.62 + s.chord.density * 0.22 + (isApex ? 0.14 : 0) + (s.strong ? 0.06 : -0.05), 0.35, 0.96),
       isApex,
       chordIdx: s.chord.index,
+      role: 'lead',
       tintinnabuliMidi,
     });
+  }
+
+  // Chamber Call-and-Response Counter-Melody: gentle lower-register answering 2-note motif echo during long chords!
+  if (op !== 'fade' && op !== 'hint') {
+    const invStep = -(base[1] || 1);
+    chords.forEach((c, ci) => {
+      if (c.dur < 5.6 || c.density < 0.28 || ci % 2 === 1) return;
+      const scaleAbs = MODE_SPECS[c.modeKey].scale.map((x) => mod(c.tonic + x));
+      // Pick a warm tenor/cello-register chord tone in [52..64]
+      const cands: number[] = [];
+      for (let m = 52; m <= 64; m++) {
+        if (c.pcs.includes(mod(m))) cands.push(m);
+      }
+      if (!cands.length) return;
+      const startM = cands[Math.floor(cands.length * 0.55)];
+      // Step gently in inverted motif direction to next scale tone
+      let ansM = startM + (invStep > 0 ? 2 : -2);
+      for (let step = 1; step <= 3; step++) {
+        const tryM = startM + Math.sign(invStep || -1) * step;
+        if (scaleAbs.includes(mod(tryM))) {
+          ansM = tryM;
+          break;
+        }
+      }
+      const aVel = clamp(0.46 + c.density * 0.22, 0.36, 0.72);
+      out.push({
+        t: c.at + c.dur * 0.52,
+        midi: startM,
+        dur: c.dur * 0.25,
+        vel: aVel,
+        isApex: false,
+        chordIdx: c.index,
+        role: 'answer',
+      });
+      out.push({
+        t: c.at + c.dur * 0.75,
+        midi: ansM,
+        dur: c.dur * 0.32,
+        vel: aVel * 0.88,
+        isApex: false,
+        chordIdx: c.index,
+        role: 'answer',
+      });
+    });
+    out.sort((a, b) => a.t - b.t);
   }
 
   return out;

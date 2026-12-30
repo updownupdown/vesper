@@ -16,7 +16,7 @@ import {
   Volume2,
   VolumeX,
 } from 'lucide-react';
-import { chordAtTime, composeEvening, morphEveningFrom, stopAtTime, type ComposeOptions } from '../audio/core/composer';
+import { chordAtTime, composeEvening, glideEveningToSpot, morphEveningFrom, stopAtTime, type ComposeOptions } from '../audio/core/composer';
 import {
   keyLabel,
   type CadenceStyle,
@@ -26,6 +26,7 @@ import {
   type VoiceKey,
   type VoicingStyle,
 } from '../audio/core/model';
+import { blendAtlasAt, VOICE_KEYS, VOICE_META } from '../audio/core/worlds';
 import type { MidiDeviceInfo } from '../audio/engine/midi';
 import { VesperPlayer, type LoopRange } from '../audio/engine/player';
 import type { BankStatus } from '../audio/engine/samples';
@@ -258,6 +259,7 @@ export function App() {
 
   const structuralKey = `${state.homeX}:${state.homeY}:${state.wanderRadius.toFixed(2)}:${state.seed}:${state.modeOverride}:${sleepCoda ? 1 : 0}`;
   const prevStructuralRef = useRef(structuralKey);
+  const skipNextSyncRef = useRef(false);
 
   useEffect(() => {
     player.setEvening(eveningRef.current, 0);
@@ -279,6 +281,10 @@ export function App() {
 
   // Structural changes compose fresh; Gravity / Cadence / Voicing / Pace / Voices MORPH SEAMLESSLY!
   useEffect(() => {
+    if (skipNextSyncRef.current) {
+      skipNextSyncRef.current = false;
+      return;
+    }
     const opts = buildOpts(state, voiceOverrides, sleepCoda);
     if (structuralKey !== prevStructuralRef.current) {
       prevStructuralRef.current = structuralKey;
@@ -486,6 +492,97 @@ export function App() {
     }));
   }, []);
 
+  // Interactive Medallion Mixer: Click toggles Mute/Restore, Shift+Click Solos/Unsolos!
+  const mutedVoices = useMemo(() => {
+    const s = new Set<VoiceKey>();
+    for (const k of VOICE_KEYS) {
+      if (voiceOverrides[k] === 0) s.add(k);
+    }
+    return s;
+  }, [voiceOverrides]);
+
+  const handleToggleMedallionVoice = useCallback(
+    (vk: VoiceKey, solo: boolean) => {
+      const label = VOICE_META[vk].short;
+      if (solo) {
+        const othersMuted = VOICE_KEYS.filter((k) => k !== vk && activeStop.mix[k] > 0.08).every(
+          (k) => voiceOverrides[k] === 0,
+        );
+        if (othersMuted) {
+          setVoiceOverrides({});
+          showToast('Restored full ensemble');
+        } else {
+          const next: Partial<Record<VoiceKey, number>> = {};
+          for (const k of VOICE_KEYS) next[k] = k === vk ? Math.max(0.75, activeStop.mix[k]) : 0;
+          setVoiceOverrides(next);
+          showToast(`Soloed ${label}`);
+        }
+        return;
+      }
+      setVoiceOverrides((prev) => {
+        const next = { ...prev };
+        if (prev[vk] === 0) {
+          delete next[vk];
+          showToast(`Restored ${label}`);
+        } else {
+          next[vk] = 0;
+          showToast(`Muted ${label} (click again to restore)`);
+        }
+        return next;
+      });
+    },
+    [activeStop.mix, voiceOverrides, showToast],
+  );
+
+  // Live Atlas Glide-to-Morph: while playing or holding, bridges via a real 2-chord Pivot Modulation instead of resetting!
+  const handleSelectAtlasHome = useCallback(
+    (x: number, y: number) => {
+      setSleepCoda(false);
+      setVoiceOverrides({});
+      const liveTime = player.getCurrentTime();
+      if ((isPlaying || holdActive) && liveTime > 0.25) {
+        const nextState: SavedState = { ...state, homeX: x, homeY: y };
+        const nextStructural = `${x}:${y}:${nextState.wanderRadius.toFixed(2)}:${nextState.seed}:${nextState.modeOverride}:0`;
+        prevStructuralRef.current = nextStructural;
+        skipNextSyncRef.current = true;
+        const opts = buildOpts(nextState, {}, false);
+        const glided = glideEveningToSpot(eveningRef.current, liveTime, x, y, opts);
+        setEvening(glided);
+        player.updateEveningSeamless(glided);
+        setState(nextState);
+        const dest = blendAtlasAt(x, y);
+        showToast(`Gliding via Pivot Bridge → ${dest.title}`);
+        return;
+      }
+      setState((s) => ({ ...s, homeX: x, homeY: y }));
+    },
+    [buildOpts, holdActive, isPlaying, player, showToast, state],
+  );
+
+  // Native Media Session API (phone lock-screen & headphone Play/Pause/Next controls)
+  useEffect(() => {
+    if (typeof navigator === 'undefined' || !('mediaSession' in navigator)) return;
+    const ms = navigator.mediaSession;
+    try {
+      const keyStr = activeChord ? keyLabel(activeChord.tonic, activeChord.modeKey) : '';
+      ms.metadata = new MediaMetadata({
+        title: activeStop.title,
+        artist: 'Vesper',
+        album: keyStr ? `${keyStr} · Seed #${state.seed}` : `Seed #${state.seed}`,
+        artwork: [{ src: `${import.meta.env.BASE_URL}icons/vesper.svg`, sizes: '512x512', type: 'image/svg+xml' }],
+      });
+      ms.playbackState = isPlaying ? 'playing' : 'paused';
+      ms.setActionHandler('play', () => void togglePlay());
+      ms.setActionHandler('pause', () => void togglePlay());
+      ms.setActionHandler('nexttrack', () => {
+        setSleepCoda(false);
+        setState((s) => ({ ...s, seed: 1000 + Math.floor(Math.random() * 8999) }));
+      });
+    } catch {
+      // Ignore unsupported MediaSession metadata fields
+    }
+  }, [activeStop.title, activeChord, state.seed, isPlaying, togglePlay]);
+
   const gravDesc = gravityDescriptor(state.gravityBias);
   const voicingLabel = VOICING_CYCLE.find((v) => v.id === state.voicingStyle)?.label ?? 'Auto';
   const showLand = isDesktop || mobileView === 'land';
@@ -514,11 +611,7 @@ export function App() {
               activeStopIdx={activeStop.index}
               isPlaying={isPlaying}
               layout="sidebar"
-              onSelectHome={(x, y) => {
-                setSleepCoda(false);
-                setVoiceOverrides({});
-                setState((s) => ({ ...s, homeX: x, homeY: y }));
-              }}
+              onSelectHome={handleSelectAtlasHome}
               onWanderChange={(r) => {
                 setSleepCoda(false);
                 setState((s) => ({ ...s, wanderRadius: r }));
@@ -626,7 +719,9 @@ export function App() {
                   loopRange={loopRange}
                   holdActive={holdActive}
                   gravityBias={state.gravityBias}
+                  mutedVoices={mutedVoices}
                   onSeek={handleSeek}
+                  onToggleVoice={handleToggleMedallionVoice}
                 />
               </div>
 
@@ -709,11 +804,7 @@ export function App() {
               activeStopIdx={activeStop.index}
               isPlaying={isPlaying}
               layout="full"
-              onSelectHome={(x, y) => {
-                setSleepCoda(false);
-                setVoiceOverrides({});
-                setState((s) => ({ ...s, homeX: x, homeY: y }));
-              }}
+              onSelectHome={handleSelectAtlasHome}
               onWanderChange={(r) => {
                 setSleepCoda(false);
                 setState((s) => ({ ...s, wanderRadius: r }));

@@ -181,6 +181,8 @@ export interface ComposedNote {
   vel: number;
   isApex: boolean;
   chordIdx: number;
+  /** 'lead' = primary melody voice; 'answer' = lower chamber call-and-response counter-melody. */
+  role?: 'lead' | 'answer';
   /** Optional Arvo Pärt Tintinnabuli accompanying triad tone. */
   tintinnabuliMidi?: number;
 }

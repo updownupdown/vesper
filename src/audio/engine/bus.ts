@@ -143,8 +143,43 @@ export function createAcousticBus(ctx: BaseAudioContext, space: RoomSpace, maste
   panL.connect(echoOut);
   panR.connect(echoOut);
 
-  // Master Warm Tape Saturation + Velvet Air Shelf + Brickwall Limiter
+  // Master Stereo Tape Wow/Flutter -> Warm Analog Saturation -> Velvet Air Shelf -> Brickwall Limiter
   const mixSum = ctx.createGain();
+  const splitter = ctx.createChannelSplitter(2);
+  const merger = ctx.createChannelMerger(2);
+  const wowDelayL = ctx.createDelay(0.05);
+  const wowDelayR = ctx.createDelay(0.05);
+  wowDelayL.delayTime.value = 0.0085;
+  wowDelayR.delayTime.value = 0.0092;
+
+  const wowLfoL = ctx.createOscillator();
+  const wowLfoR = ctx.createOscillator();
+  const flutterLfo = ctx.createOscillator();
+  wowLfoL.type = 'sine';
+  wowLfoR.type = 'sine';
+  flutterLfo.type = 'sine';
+  wowLfoL.frequency.value = 0.31;
+  wowLfoR.frequency.value = 0.29;
+  flutterLfo.frequency.value = 4.1;
+
+  const wowDepthL = ctx.createGain();
+  const wowDepthR = ctx.createGain();
+  const flutterDepth = ctx.createGain();
+  wowDepthL.gain.value = space.tapeWow * 0.00135;
+  wowDepthR.gain.value = space.tapeWow * 0.00135;
+  flutterDepth.gain.value = space.tapeWow * 0.00016;
+
+  wowLfoL.connect(wowDepthL);
+  wowLfoR.connect(wowDepthR);
+  flutterLfo.connect(flutterDepth);
+  wowDepthL.connect(wowDelayL.delayTime);
+  wowDepthR.connect(wowDelayR.delayTime);
+  flutterDepth.connect(wowDelayL.delayTime);
+  flutterDepth.connect(wowDelayR.delayTime);
+  wowLfoL.start();
+  wowLfoR.start();
+  flutterLfo.start();
+
   const tape = ctx.createWaveShaper();
   tape.curve = makeTapeCurve(space.tapeWarmth);
   tape.oversample = '2x';
@@ -179,7 +214,12 @@ export function createAcousticBus(ctx: BaseAudioContext, space: RoomSpace, maste
   echoOut.connect(mixSum);
   echoOut.connect(wetSend);
 
-  mixSum.connect(tape);
+  mixSum.connect(splitter);
+  splitter.connect(wowDelayL, 0);
+  splitter.connect(wowDelayR, 1);
+  wowDelayL.connect(merger, 0, 0);
+  wowDelayR.connect(merger, 0, 1);
+  merger.connect(tape);
   tape.connect(velvetShelf);
   velvetShelf.connect(limiter);
   limiter.connect(master);
@@ -205,6 +245,9 @@ export function createAcousticBus(ctx: BaseAudioContext, space: RoomSpace, maste
       shimmerIn.gain.setTargetAtTime(Math.max(0.06, next.shimmer), when, 0.35);
       echoIn.gain.setTargetAtTime(next.echoMix, when, 0.35);
       wetLP.frequency.setTargetAtTime(Math.min(4400, next.dampHz * 1.45), when, 0.35);
+      wowDepthL.gain.setTargetAtTime(next.tapeWow * 0.00135, when, 0.45);
+      wowDepthR.gain.setTargetAtTime(next.tapeWow * 0.00135, when, 0.45);
+      flutterDepth.gain.setTargetAtTime(next.tapeWow * 0.00016, when, 0.45);
       if (workletNode) {
         const mixParam = workletNode.parameters.get('mix');
         mixParam?.setTargetAtTime(Math.min(0.85, 0.25 + next.shimmer * 1.4), when, 0.35);

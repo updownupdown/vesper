@@ -40,12 +40,13 @@ export function evaluateEvening(
   const fulfilledCad = chords.filter((c) => c.cadence && c.cadence !== 'open').length;
   const cadRate = plannedCad ? Math.min(100, Math.round((fulfilledCad / plannedCad) * 100)) : 100;
 
-  // Melodic stepwise smoothness (% of intervals <= 3 semitones)
+  // Melodic stepwise smoothness along the lead voice (% of intervals <= 3 semitones)
+  const leadMel = melody.filter((m) => m.role !== 'answer');
   let stepOk = 0;
-  for (let i = 1; i < melody.length; i++) {
-    if (Math.abs(melody[i].midi - melody[i - 1].midi) <= 3) stepOk++;
+  for (let i = 1; i < leadMel.length; i++) {
+    if (Math.abs(leadMel[i].midi - leadMel[i - 1].midi) <= 3) stepOk++;
   }
-  const melStepPct = melody.length > 1 ? Math.round((stepOk / (melody.length - 1)) * 100) : 100;
+  const melStepPct = leadMel.length > 1 ? Math.round((stepOk / (leadMel.length - 1)) * 100) : 100;
 
   // Lower-Interval Limit compliance (no low 3rds/muddy clusters below E2=40)
   let lilOk = 0;

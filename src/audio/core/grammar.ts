@@ -248,6 +248,50 @@ export function buildPalette(tonic: number, modeKey: ModeKey, dna: HarmonicDNA):
     }
   }
 
+  // Applied Secondary Dominants (V/iv & V/♭VI) for classical neo-romantic depth!
+  if (dna.leadingTone > 0.32 || dna.chromaticism > 0.42) {
+    // V/iv (Major I with warm add9 pulling tenderly toward iv / IV)
+    if (isMin) {
+      list.push({
+        tonic,
+        modeKey,
+        root: 0,
+        bass: 0,
+        relNotes: [0, 4, 7, 10],
+        pcs: [0, 4, 7, 10].map((n) => mod(tonic + n)),
+        bassPc: mod(tonic),
+        quality: 'M',
+        ext: [2],
+        fn: 'MEDIANT',
+        tension: 0.74,
+        brightness: 0.35,
+        roman: 'V/iv',
+        label: 'Applied Dominant (V/iv)',
+        isMediant: true,
+      });
+    }
+    // V/♭VI (♭III7 / warm major pulling cinematically into ♭VImaj7)
+    if (dna.chromaticism > 0.45) {
+      list.push({
+        tonic,
+        modeKey,
+        root: 3,
+        bass: 3,
+        relNotes: [3, 7, 10, 1],
+        pcs: [3, 7, 10, 1].map((n) => mod(tonic + n)),
+        bassPc: mod(tonic + 3),
+        quality: 'M',
+        ext: [2],
+        fn: 'MEDIANT',
+        tension: 0.80,
+        brightness: 0.18,
+        roman: 'V/♭VI',
+        label: 'Applied Dominant (V/♭VI)',
+        isMediant: true,
+      });
+    }
+  }
+
   return list;
 }
 

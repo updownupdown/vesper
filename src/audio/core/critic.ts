@@ -57,6 +57,15 @@ export function evaluateEvening(
   }
   const lilCompliancePct = chords.length ? Math.round((lilOk / chords.length) * 100) : 100;
 
+  // 4-chord harmonic novelty (% of unique 4-chord stretches across the evening)
+  const fourGrams = new Set<string>();
+  const total4 = Math.max(0, chords.length - 3);
+  for (let i = 0; i < total4; i++) {
+    const sig = `${chords[i].symbol}|${chords[i + 1].symbol}|${chords[i + 2].symbol}|${chords[i + 3].symbol}`;
+    fourGrams.add(sig);
+  }
+  const unique4GramPct = total4 > 0 ? Math.round((fourGrams.size / total4) * 100) : 100;
+
   const suspCount = chords.filter((c) => c.suspension !== null).length;
   const mediantCount = chords.filter((c) => c.isMediant).length;
   const pivotCount = chords.filter((c) => c.isPivot).length;
@@ -67,6 +76,7 @@ export function evaluateEvening(
     cadRate,
     melStepPct,
     lilCompliancePct,
+    unique4GramPct,
     suspCount,
     mediantCount,
     pivotCount,

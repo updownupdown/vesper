@@ -122,20 +122,25 @@ export function composePhraseMelody(
     const cur = slots[i];
     const prev = slots[i - 1];
     const apexWeight = Math.exp(-Math.pow((cur.u - apexTarget) / 0.18, 2));
+    const rootPc = mod(cur.chord.tonic + cur.chord.root);
+    const thirdPc = mod(rootPc + (cur.chord.quality === 'm' || cur.chord.quality === 'hdim' ? 3 : cur.chord.quality === 'sus2' ? 2 : 4));
 
     for (let j = 0; j < cur.pool.length; j++) {
       const m = cur.pool[j];
       const pc = mod(m);
       const inChord = cur.chord.pcs.includes(pc);
       const tonicRel = mod(pc - cur.chord.tonic);
+      // Avoid harsh minor-2nd / minor-9th clashes against chord root or third when not itself a chord tone
+      const clashesChord = !inChord && (mod(pc - rootPc) === 1 || mod(pc - thirdPc) === 1);
 
       let emit =
-        (inChord ? 2.0 : cur.strong ? -0.35 : 0.35) +
+        (inChord ? 2.4 : cur.strong ? -1.4 : 0.15) -
+        (clashesChord ? 3.8 : 0) +
         apexWeight * (m - 68) * 0.16 -
         Math.abs(m - (registerAim + apexWeight * 4)) * 0.14;
 
       if (i === S - 1 && (sec.cadence === 'plagal' || sec.cadence === 'authentic')) {
-        if (tonicRel === 0 || tonicRel === 3 || tonicRel === 4 || tonicRel === 7) emit += 2.2;
+        if (tonicRel === 0 || tonicRel === 3 || tonicRel === 4 || tonicRel === 7) emit += 2.4;
       }
 
       let bestSc = -1e9;
@@ -148,10 +153,13 @@ export function composePhraseMelody(
 
         let tr = 0;
         if (ad === 0) tr -= 0.72;
-        else if (ad <= 2) tr += 1.42;
-        else if (ad <= 4) tr += 0.7;
-        else if (ad <= 7) tr += 0.14;
-        else tr -= 2.2;
+        else if (ad <= 2) tr += 1.55;
+        else if (ad <= 4) tr += 0.65;
+        else if (ad <= 7) tr += 0.10;
+        else tr -= 2.4;
+
+        // Non-chord passing/neighbor tones MUST be approached by step (<= 2 st), never leaped onto!
+        if (!inChord && ad > 2) tr -= 3.6;
 
         // Motif contour adherence
         if (cur.wantDir !== 0 && Math.sign(diff) === cur.wantDir) tr += 0.85;
@@ -164,7 +172,7 @@ export function composePhraseMelody(
           (prevRel === 11 && tonicRel === 0 && diff === 1) ||
           (prevRel === 2 && tonicRel === 0 && diff === -2)
         ) {
-          tr += 1.5;
+          tr += 1.65;
         }
 
         // Contrary motion against outer bass voice
@@ -218,7 +226,7 @@ export function composePhraseMelody(
     });
   }
 
-  // Chamber Call-and-Response Counter-Melody: gentle lower-register answering 2-note motif echo during long chords!
+  // Chamber Call-and-Response Counter-Melody: strictly consonant tenor/cello answering 2-note motif echo!
   if (op !== 'fade' && op !== 'hint') {
     const invStep = -(base[1] || 1);
     chords.forEach((c, ci) => {
@@ -231,16 +239,25 @@ export function composePhraseMelody(
       }
       if (!cands.length) return;
       const startM = cands[Math.floor(cands.length * 0.55)];
-      // Step gently in inverted motif direction to next scale tone
-      let ansM = startM + (invStep > 0 ? 2 : -2);
-      for (let step = 1; step <= 3; step++) {
-        const tryM = startM + Math.sign(invStep || -1) * step;
-        if (scaleAbs.includes(mod(tryM))) {
+      // Step gently in inverted motif direction to a strictly consonant chord tone or clash-free scale tone
+      let ansM = startM;
+      const dir = Math.sign(invStep || -1);
+      for (let step = 1; step <= 4; step++) {
+        const tryM = startM + dir * step;
+        const pc = mod(tryM);
+        const noSemitoneClash = c.pcs.every((cp) => {
+          const d = Math.min(mod(pc - cp), mod(cp - pc));
+          return d !== 1;
+        });
+        if (c.pcs.includes(pc) || (scaleAbs.includes(pc) && step <= 2 && noSemitoneClash)) {
           ansM = tryM;
           break;
         }
       }
-      const aVel = clamp(0.46 + c.density * 0.22, 0.36, 0.72);
+      if (ansM === startM && cands.length > 1) {
+        ansM = cands[(cands.indexOf(startM) + 1) % cands.length];
+      }
+      const aVel = clamp(0.46 + c.density * 0.20, 0.36, 0.70);
       out.push({
         t: c.at + c.dur * 0.52,
         midi: startM,

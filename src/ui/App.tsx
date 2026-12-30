@@ -16,7 +16,15 @@ import {
   Volume2,
   VolumeX,
 } from 'lucide-react';
-import { chordAtTime, composeEvening, glideEveningToSpot, morphEveningFrom, stopAtTime, type ComposeOptions } from '../audio/core/composer';
+import {
+  appendNextMovement,
+  chordAtTime,
+  composeEvening,
+  glideEveningToSpot,
+  morphEveningFrom,
+  stopAtTime,
+  type ComposeOptions,
+} from '../audio/core/composer';
 import {
   keyLabel,
   type CadenceStyle,
@@ -256,8 +264,10 @@ export function App() {
   );
   const eveningRef = useRef(evening);
   eveningRef.current = evening;
+  const optsRef = useRef<ComposeOptions>(buildOpts(state, voiceOverrides, sleepCoda));
+  optsRef.current = buildOpts(state, voiceOverrides, sleepCoda);
 
-  const structuralKey = `${state.homeX}:${state.homeY}:${state.wanderRadius.toFixed(2)}:${state.seed}:${state.modeOverride}:${sleepCoda ? 1 : 0}`;
+  const structuralKey = `${state.homeX}:${state.homeY}:${state.seed}:${state.modeOverride}:${sleepCoda ? 1 : 0}`;
   const prevStructuralRef = useRef(structuralKey);
   const skipNextSyncRef = useRef(false);
 
@@ -269,6 +279,14 @@ export function App() {
       setSleepCoda(false);
       setHoldActive(false);
       showToast('Sleep coda resolved into stillness');
+    };
+    player.onNeedMoreMusic = () => {
+      const extended = appendNextMovement(eveningRef.current, optsRef.current);
+      if (extended !== eveningRef.current) {
+        eveningRef.current = extended;
+        setEvening(extended);
+        player.appendEveningSeamless(extended);
+      }
     };
     return () => {
       player.dispose();
@@ -541,8 +559,8 @@ export function App() {
       setVoiceOverrides({});
       const liveTime = player.getCurrentTime();
       if ((isPlaying || holdActive) && liveTime > 0.25) {
-        const nextState: SavedState = { ...state, homeX: x, homeY: y };
-        const nextStructural = `${x}:${y}:${nextState.wanderRadius.toFixed(2)}:${nextState.seed}:${nextState.modeOverride}:0`;
+        const nextState: SavedState = { ...state, homeX: x, homeY: y, wanderRadius: 0 };
+        const nextStructural = `${x}:${y}:${nextState.seed}:${nextState.modeOverride}:0`;
         prevStructuralRef.current = nextStructural;
         skipNextSyncRef.current = true;
         const opts = buildOpts(nextState, {}, false);
@@ -554,7 +572,7 @@ export function App() {
         showToast(`Gliding via Pivot Bridge → ${dest.title}`);
         return;
       }
-      setState((s) => ({ ...s, homeX: x, homeY: y }));
+      setState((s) => ({ ...s, homeX: x, homeY: y, wanderRadius: 0 }));
     },
     [buildOpts, holdActive, isPlaying, player, showToast, state],
   );
@@ -604,18 +622,11 @@ export function App() {
               </span>
             </div>
             <AtlasView
-              evening={evening}
               homeX={state.homeX}
               homeY={state.homeY}
-              wanderRadius={state.wanderRadius}
-              activeStopIdx={activeStop.index}
               isPlaying={isPlaying}
               layout="sidebar"
               onSelectHome={handleSelectAtlasHome}
-              onWanderChange={(r) => {
-                setSleepCoda(false);
-                setState((s) => ({ ...s, wanderRadius: r }));
-              }}
             />
           </aside>
         )}
@@ -797,18 +808,11 @@ export function App() {
 
           {showAtlasFull && (
             <AtlasView
-              evening={evening}
               homeX={state.homeX}
               homeY={state.homeY}
-              wanderRadius={state.wanderRadius}
-              activeStopIdx={activeStop.index}
               isPlaying={isPlaying}
               layout="full"
               onSelectHome={handleSelectAtlasHome}
-              onWanderChange={(r) => {
-                setSleepCoda(false);
-                setState((s) => ({ ...s, wanderRadius: r }));
-              }}
             />
           )}
         </main>
@@ -974,7 +978,11 @@ export function App() {
 
           <span className="mono dock-clock" style={{ fontSize: 12, color: holdActive ? 'var(--gold)' : 'var(--text-muted)' }}>
             {holdActive ? 'HELD' : fmtClock(curSec)}
-            {!holdActive && <span className="dock-total"> / {fmtClock(evening.totalSec)}</span>}
+            {!holdActive && (
+              <span className="dock-total">
+                {evening.isSleepCoda ? ` / ${fmtClock(evening.totalSec)}` : ' · ∞'}
+              </span>
+            )}
           </span>
         </div>
 

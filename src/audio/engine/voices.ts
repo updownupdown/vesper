@@ -96,7 +96,7 @@ export function triggerPiano(
   velvet.gain.value = -1.8 * feltDark;
 
   const gOut = ctx.createGain();
-  const amp = Math.pow(vel, 1.44) * (isCantabile ? 0.38 : 0.255) * Math.pow(0.986, Math.max(0, midi - 64));
+  const amp = Math.pow(clamp(vel, 0.05, 1.25), 1.18) * (isCantabile ? 0.36 : 0.255) * Math.pow(0.992, Math.max(0, midi - 64));
   const totalDur = Math.min(dur + 2.8, 7.2);
 
   // Close-mic wooden felt-hammer keybed thump on intimate passages
@@ -108,7 +108,7 @@ export function triggerPiano(
     tbp.frequency.value = clamp(150 + (midi - 36) * 2.4, 130, 290);
     tbp.Q.value = 1.6;
     const tg = ctx.createGain();
-    const thAmp = amp * 0.15 * clamp((intimacy - 0.45) / 0.5);
+    const thAmp = amp * 0.14 * clamp((intimacy - 0.45) / 0.5);
     tg.gain.setValueAtTime(0.0001, when);
     tg.gain.linearRampToValueAtTime(thAmp, when + 0.007);
     tg.gain.exponentialRampToValueAtTime(0.0001, when + 0.048);
@@ -125,7 +125,8 @@ export function triggerPiano(
     const softGainVal = softZone ? (feltZone ? Math.cos(xU * Math.PI * 0.5) : 1.0) : 0;
     const feltGainVal = feltZone ? (softZone ? Math.sin(xU * Math.PI * 0.5) : 1.0) : 0;
 
-    const microDetune = ((((midi * 73 + hitIdx * 31) % 19) - 9) / 9) * 1.6;
+    // Subtle acoustic string realism (< +-0.9 cents) while locked tightly to A4 = 440 Hz!
+    const microDetune = ((((midi * 73 + hitIdx * 31) % 19) - 9) / 9) * 0.8;
     const atk = clamp(0.022 - vel * 0.015, 0.005, 0.022);
     let maxZoneDur = 6.2;
 
@@ -133,9 +134,9 @@ export function triggerPiano(
       const sSrc = ctx.createBufferSource();
       sSrc.buffer = softZone.buffer;
       sSrc.playbackRate.setValueAtTime(Math.pow(2, (midi - softZone.midi) / 12), when);
-      sSrc.detune.setValueAtTime(microDetune - 0.7, when);
+      sSrc.detune.setValueAtTime(softZone.detuneCents + microDetune - 0.35, when);
       const sg = ctx.createGain();
-      sg.gain.value = softGainVal * 0.95;
+      sg.gain.value = softGainVal * 0.98;
       sSrc.connect(sg);
       sg.connect(lp);
       const stopT = Math.min(totalDur, softZone.buffer.duration);
@@ -148,7 +149,7 @@ export function triggerPiano(
       const fSrc = ctx.createBufferSource();
       fSrc.buffer = feltZone.buffer;
       fSrc.playbackRate.setValueAtTime(Math.pow(2, (midi - feltZone.midi) / 12), when);
-      fSrc.detune.setValueAtTime(microDetune + 0.7, when);
+      fSrc.detune.setValueAtTime(feltZone.detuneCents + microDetune + 0.35, when);
       const fg = ctx.createGain();
       fg.gain.value = feltGainVal;
       fSrc.connect(fg);
@@ -163,8 +164,8 @@ export function triggerPiano(
     const holdUntil = Math.min(dur * 0.92, Math.max(0.25, playEnd - 0.85));
     gOut.gain.setValueAtTime(0.0001, when);
     gOut.gain.linearRampToValueAtTime(amp, when + atk);
-    gOut.gain.setTargetAtTime(amp * 0.58, when + atk, Math.max(0.45, holdUntil * 0.55));
-    gOut.gain.setValueAtTime(amp * 0.44, when + holdUntil);
+    gOut.gain.setTargetAtTime(amp * 0.62, when + atk, Math.max(0.48, holdUntil * 0.58));
+    gOut.gain.setValueAtTime(amp * 0.48, when + holdUntil);
     gOut.gain.exponentialRampToValueAtTime(0.0001, when + playEnd);
 
     lp.connect(body);
@@ -173,7 +174,6 @@ export function triggerPiano(
     gOut.connect(pNode);
     pNode.connect(bus.dryIn);
     if (isCantabile && midi >= 67) {
-      // Whisper-quiet upper-register piano air into the granular shimmer cloud
       const sSend = ctx.createGain();
       sSend.gain.value = 0.16;
       pNode.connect(sSend);
@@ -319,20 +319,20 @@ export function triggerHeldVoice(
     voice === 'strings'
       ? isSolo
         ? 0.165
-        : 0.135
+        : 0.132
       : voice === 'harmonium'
-        ? 0.135
+        ? 0.138
         : voice === 'pipeOrgan'
-          ? 0.125
+          ? 0.118
           : voice === 'clarinet'
-            ? 0.16
+            ? 0.155
             : 0.092;
-  const peak = Math.pow(vel, 1.32) * baseScale;
+  const peak = Math.pow(clamp(vel, 0.05, 1.25), 1.15) * baseScale;
   const crestAt = when + Math.min(dur * 0.68, atk + dur * 0.24);
   gOut.gain.setValueAtTime(0.0001, when);
-  gOut.gain.linearRampToValueAtTime(peak * 0.86, when + atk);
+  gOut.gain.linearRampToValueAtTime(peak * 0.88, when + atk);
   gOut.gain.linearRampToValueAtTime(peak, crestAt);
-  gOut.gain.linearRampToValueAtTime(peak * 0.74, when + dur);
+  gOut.gain.linearRampToValueAtTime(peak * 0.78, when + dur);
   gOut.gain.exponentialRampToValueAtTime(0.0001, end);
 
   // Living In-Chord Breath LFO: slow organic bow/bellows/filter swell on long held notes (>= 4.5s)!
@@ -343,9 +343,9 @@ export function triggerHeldVoice(
     bOsc.type = 'sine';
     bOsc.frequency.value = 0.11 + ((midi * 13) % 7) * 0.011;
     const bFilterDepth = ctx.createGain();
-    bFilterDepth.gain.value = voice === 'glass' ? 240 : 155;
+    bFilterDepth.gain.value = voice === 'glass' ? 210 : 140;
     const bAmpDepth = ctx.createGain();
-    bAmpDepth.gain.value = 0.095;
+    bAmpDepth.gain.value = 0.075;
     bOsc.connect(bFilterDepth);
     bFilterDepth.connect(lp.frequency);
     bOsc.connect(bAmpDepth);
@@ -354,15 +354,15 @@ export function triggerHeldVoice(
     bOsc.stop(end + 0.05);
   }
 
-  // Senza-Vibrato -> Delayed Vibrato Bloom (0.68s onset delay!)
+  // Senza-Vibrato -> Delayed Vibrato Bloom (0.68s onset delay, subtle concert-pitch vibrato!)
   const useVib = voice === 'strings' || voice === 'clarinet';
   const vibOsc = useVib ? ctx.createOscillator() : null;
   const vibGain = useVib ? ctx.createGain() : null;
   if (vibOsc && vibGain) {
-    vibOsc.frequency.value = voice === 'clarinet' ? 4.8 : isSolo ? 5.1 : 4.35 + (midi % 5) * 0.12;
+    vibOsc.frequency.value = voice === 'clarinet' ? 4.8 : isSolo ? 5.0 : 4.35 + (midi % 5) * 0.12;
     vibGain.gain.setValueAtTime(0, when);
     vibGain.gain.setValueAtTime(0, when + Math.min(0.68, dur * 0.36));
-    vibGain.gain.linearRampToValueAtTime(isSolo ? 8.0 : 4.2, when + Math.min(2.1, dur * 0.82));
+    vibGain.gain.linearRampToValueAtTime(isSolo ? 5.8 : 3.0, when + Math.min(2.1, dur * 0.82));
     vibOsc.connect(vibGain);
     vibOsc.start(when);
     vibOsc.stop(end + 0.05);
@@ -373,13 +373,14 @@ export function triggerHeldVoice(
 
   if (zone) {
     const rate = Math.pow(2, (midi - zone.midi) / 12);
-    const detunes = isSolo || voice === 'clarinet' ? [0] : [-3.4, 3.4];
+    // Tight concert-pitch ensemble spread (+-2.1 cents) with exact baked-in zone pitch correction!
+    const detunes = isSolo || voice === 'clarinet' || voice === 'glass' ? [0] : [-2.1, 2.1];
     for (const det of detunes) {
       const src = ctx.createBufferSource();
       src.buffer = zone.buffer;
       src.loop = true;
       src.playbackRate.setValueAtTime(rate, when);
-      src.detune.setValueAtTime(det, when);
+      src.detune.setValueAtTime(zone.detuneCents + det, when);
       if (vibGain) vibGain.connect(src.detune);
       src.connect(lp);
       const offset = Math.abs(midi * 0.41 + det) % Math.max(0.2, zone.buffer.duration * 0.6);
@@ -389,7 +390,7 @@ export function triggerHeldVoice(
   } else {
     const f0 = midiToHz(midi);
     const waveType: OscillatorType = voice === 'glass' ? 'sine' : voice === 'pipeOrgan' ? 'triangle' : 'sawtooth';
-    const detunes = isSolo ? [0, 3.5] : [-4.5, 0, 4.5];
+    const detunes = isSolo ? [0, 2.4] : [-2.8, 0, 2.8];
     for (const det of detunes) {
       const osc = ctx.createOscillator();
       osc.type = waveType;
@@ -412,7 +413,7 @@ export function triggerHeldVoice(
     rbp.Q.value = 1.9;
     const rg = ctx.createGain();
     rg.gain.setValueAtTime(0.0001, when);
-    rg.gain.linearRampToValueAtTime(peak * (voice === 'harmonium' ? 0.08 : 0.11), when + 0.18);
+    rg.gain.linearRampToValueAtTime(peak * (voice === 'harmonium' ? 0.07 : 0.095), when + 0.18);
     rg.gain.exponentialRampToValueAtTime(0.0001, when + Math.min(0.75, dur));
     ns.connect(rbp);
     rbp.connect(rg);
@@ -433,7 +434,7 @@ export function triggerHeldVoice(
   }
 }
 
-/** Struck Mallets (Orbital Rubber-Mallet Steelpan & Warm Rosewood) with neighbor-zone Round-Robin. */
+/** Struck Mallets (Orbital Rubber-Mallet Steelpan & Warm Rosewood) with exact pitch calibration & Round-Robin. */
 export function triggerMallet(
   ctx: BaseAudioContext,
   bus: AcousticBus,
@@ -467,7 +468,7 @@ export function triggerMallet(
   tame.gain.value = voice === 'steelpan' ? -3.6 : -1.5;
 
   const gOut = ctx.createGain();
-  const amp = Math.pow(vel, 1.36) * (voice === 'steelpan' ? 0.22 : 0.21);
+  const amp = Math.pow(clamp(vel, 0.05, 1.25), 1.18) * (voice === 'steelpan' ? 0.21 : 0.20);
   const pNode = ctx.createStereoPanner();
   pNode.pan.value = clamp(pan, -0.68, 0.68);
 
@@ -475,6 +476,7 @@ export function triggerMallet(
     const src = ctx.createBufferSource();
     src.buffer = zone.buffer;
     src.playbackRate.setValueAtTime(Math.pow(2, (midi - zone.midi) / 12), when);
+    src.detune.setValueAtTime(zone.detuneCents, when);
     gOut.gain.setValueAtTime(0.0001, when);
     gOut.gain.linearRampToValueAtTime(amp, when + (voice === 'steelpan' ? 0.011 : 0.006));
     gOut.gain.exponentialRampToValueAtTime(0.0001, when + Math.min(2.4, zone.buffer.duration));
@@ -512,13 +514,13 @@ export function triggerMallet(
   pNode.connect(bus.echoIn);
   if (voice === 'steelpan') {
     const sSend = ctx.createGain();
-    sSend.gain.value = 0.28;
+    sSend.gain.value = 0.26;
     pNode.connect(sSend);
     sSend.connect(bus.shimmerIn);
   }
 }
 
-/** Warm Deep Sub-Bass (fundamental + soft 2nd harmonic, zero mud). */
+/** Balanced Deep Sub-Bass (warm, supportive low end — never overpowering or boomy). */
 export function triggerSub(
   ctx: BaseAudioContext,
   bus: AcousticBus,
@@ -529,28 +531,32 @@ export function triggerSub(
 ): void {
   if (when < 0) return;
   const f0 = midiToHz(midi);
-  const end = when + dur + 2.2;
+  const end = when + dur + 2.0;
+  const hp = ctx.createBiquadFilter();
+  hp.type = 'highpass';
+  hp.frequency.value = 34;
   const lp = ctx.createBiquadFilter();
   lp.type = 'lowpass';
-  lp.frequency.value = 235;
+  lp.frequency.value = 175;
   const gOut = ctx.createGain();
-  const amp = vel * 0.17;
+  const amp = clamp(vel, 0.05, 1.2) * 0.094;
   gOut.gain.setValueAtTime(0.0001, when);
   gOut.gain.linearRampToValueAtTime(amp, when + Math.min(1.4, dur * 0.35));
   gOut.gain.linearRampToValueAtTime(amp * 0.86, when + dur);
   gOut.gain.exponentialRampToValueAtTime(0.0001, end);
 
-  for (const [ratio, w] of [[1, 1.0], [2, 0.18]]) {
+  for (const [ratio, w] of [[1, 1.0], [2, 0.16]]) {
     const osc = ctx.createOscillator();
     const pg = ctx.createGain();
     osc.type = 'sine';
     osc.frequency.setValueAtTime(f0 * ratio, when);
     pg.gain.value = w;
     osc.connect(pg);
-    pg.connect(lp);
+    pg.connect(hp);
     osc.start(when);
     osc.stop(end + 0.05);
   }
+  hp.connect(lp);
   lp.connect(gOut);
   gOut.connect(bus.dryIn);
 }

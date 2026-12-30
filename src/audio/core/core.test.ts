@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { chordAtTime, composeEvening, glideEveningToSpot, morphEveningFrom } from './composer';
+import { appendNextMovement, chordAtTime, composeEvening, glideEveningToSpot, morphEveningFrom } from './composer';
 import { noteName } from './model';
 import { encodeWavPCM16 } from './wav';
 import { blendAtlasAt, getWorldById, WORLDS } from './worlds';
@@ -204,6 +204,37 @@ describe('Vesper music theory & generative composition core', () => {
     expect(glided.chords[4].isPivot).toBe(true);
     expect(glided.chords[4].at).toBeCloseTo(orig.chords[3].at + orig.chords[3].dur, 5);
     expect(glided.critic.lilCompliancePct).toBe(100);
+  });
+
+  it('achieves >= 88% unique 4-chord stretches over 20+ minutes at a single Atlas spot via endless movement evolution', () => {
+    for (const worldId of ['midnight-felt', 'cathedral-vespers', 'low-orbit', 'stillwater-haze']) {
+      const w = getWorldById(worldId);
+      const opts = {
+        homeX: w.x,
+        homeY: w.y,
+        wanderRadius: 0,
+        seed: 2026 + w.tonic * 13,
+        gravityBias: 0.65,
+        modeOverride: 'auto' as const,
+      };
+      let ev = composeEvening(opts);
+      while (ev.totalSec < 1260) {
+        ev = appendNextMovement(ev, opts);
+      }
+      expect(ev.totalSec, `${worldId} duration`).toBeGreaterThanOrEqual(1200);
+      expect(ev.critic.unique4GramPct, `${worldId} 20-min 4-gram novelty`).toBeGreaterThanOrEqual(88);
+      expect(ev.critic.lilCompliancePct, `${worldId} LIL`).toBe(100);
+      expect(ev.critic.melStepPct, `${worldId} stepwise melody`).toBeGreaterThanOrEqual(72);
+
+      // Every applied secondary dominant must strictly resolve to its target root!
+      for (let i = 0; i < ev.chords.length - 1; i++) {
+        const cur = ev.chords[i];
+        const nxt = ev.chords[i + 1];
+        if (cur.resolvesToRoots) {
+          expect(cur.resolvesToRoots.includes(nxt.root), `${worldId} ${cur.roman} -> ${nxt.roman}`).toBe(true);
+        }
+      }
+    }
   });
 
   it('encodes valid PCM16 stereo WAV headers and samples', () => {

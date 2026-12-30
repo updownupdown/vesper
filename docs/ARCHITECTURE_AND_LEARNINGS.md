@@ -103,10 +103,22 @@ All 6 high-impact v4 upgrades have now been implemented, unit-tested (`12/12` Vi
 
 ---
 
-## 6. Ideas for Future v5 Exploration
+## 6. Shipped in v5 (Head-to-Head Audio, Theory & Concept-Art Polish)
 
-- **3rd Mid-Velocity Piano Layer + Release Resonance Samples:** Pull Salamander Grand `v7` (`mp/mf`) and chromatic key-release samples (`rel*.flac`, CC-BY-3.0) via lazy velocity-layer streaming.
-- **Custom User World Presets & Local Album Playlist Queue:** Let listeners bookmark custom Atlas coordinates + Gravity/Voice snapshots as named personal soundworlds and sequence multi-world evenings.
-- **Web Audio Real-Time Spectral Air / Room Noise Floor:** Subtle vinyl/tape room tone gated strictly to `isPlaying` (zero noise when paused!) for ultra-close *Midnight Felt* and *Tape Clarinet* sessions.
-- **MIDI Input Live Harmony Companion:** Allow playing a MIDI keyboard over Vesper so Vesper detects the incoming chord and gently accompanies with strings, shimmer, and harmonic theory readouts.
+Directly addressing objective A/B audio/theory comparison and visual craft feedback (`13/13` Vitest specs, 0 console errors):
+
+1. **99–100% 20-Minute 4-Chord Novelty at a Single Atlas Spot (`grammar.ts`, `composer.ts`, `player.ts`, `App.tsx`):**
+   - Root cause of v3's 15% novelty: `composeEvening` built only 1 stop (~3 min) and `tickScheduler` looped back to `t = 0`.
+   - **Fix:** `composeEvening` now initializes 3 continuous evolving movements (~8–10 min) at the user's single chosen spot and `VesperPlayer.onNeedMoreMusic` seamlessly invokes `appendNextMovement` ~55s before the end (never looping back to `0:00`). Across movements, Vesper rotates macro-forms (`aaba / period / arch / sentence / ostinato`), takes tasteful relative/circle-of-fifths modal excursions via genuine 2-chord Pivot Bridges while keeping the exact same ensemble & world, and enforces global 4-gram & 3-gram novelty memory (`seen4`, `seen3`) inside beam search — achieving **99–100% unique 4-chord stretches over 21–23 minutes** across all 8 worlds!
+2. **Tighter Music Theory & Melody Consonance (`grammar.ts`, `motif.ts`, `composer.ts`):**
+   - Added strict `resolvesToRoots` enforcement on applied secondary dominants (`V7/iv → iv`, `V7/♭VI → ♭VI`), accurate dominant-7 symbol formatting, stepwise-only non-chord melody passing/neighbor grammar with minor-2nd clash prevention, consonant counter-melody answers, and a tonic-pedal semitone clash guard (`canHoldTonicPedal`).
+3. **Single-Place Harmonic Atlas (`storage.ts`, `AtlasView.tsx`, `App.tsx`):**
+   - Defaulted `wanderRadius` to `0` (`vesper.state.v5`) and removed unsolicited multi-stop detour planning and the Wander Radius bar; clicking or dragging anywhere on the Atlas glides smoothly straight to that exact spot and evolves endlessly there.
+4. **Concert-Pitch Calibration, Constant-Gain RMS Leveling, Bass Balance & Phase-Aligned Loops (`samples.ts`, `voices.ts`, `bus.ts`, `player.ts`):**
+   - **65536-pt Harmonic FFT + Goertzel audit** exposed major baked-in pitch errors (`glass_as5` `+55c`, `glass_ds5` `+29c`, `steel_a5` `-26c`, `xylo_g5` `+16c`, `harm_c4` `+15c`, `steel_e4` `-14c`, `felt_28` `-13c`, `sal_pp_36` `-12c`) AND severe inter-zone RMS cliffs (**27 dB** between `viola_a4` at `-8.9 dB` and `violin_e5` at `-37.1 dB`; **21 dB** between `organ_m2` and `organ_m1`; **32 dB** between `xylo_c5` and `marimba_b4`).
+   - **Fix:** Added exact per-zone `cents` correction (`detuneCents = -zone.cents`), tighter ensemble detune (`±2.1c`) & restrained tape wow (`<= ±3c`), automatic constant-gain loudest-window RMS leveling in `prepareBuffer` (with strict `-1.5 dBFS` peak ceiling, zero `dynaudnorm` pumping!), cross-correlation phase-aligned loop splicing to eliminate periodic phasing throbs, tamed deep sub-bass (`triggerSub` `0.094` + `32 Hz` HP + `-2.6 dB @ 115 Hz` low-shelf), and a transparent mastering glue compressor (`-16 dB`, `2.6:1`) in `bus.ts`.
+5. **Calm Concept-Art Nocturnal Landscape (`src/visuals/landscape.ts`):**
+   - Decoupled the 4 monumental Tuscan countryside hill silhouettes from raw MIDI chord jumps — hills now remain serene and rock-steady (imperceptible slow parallax + subtle `±2.2%` macro breath) with curated hilltop chapel, glowing lantern cottage, weeping willows, cypresses, and moonlit pond.
+   - Moved the 4 voice-leading curves to **muted, low-saturation atmospheric ribbons** on the left ~42% of the canvas (warm ivory, pale champagne, muted slate-lavender, soft mist-sage) fading gently into twilight mist.
+
 

@@ -1,4 +1,4 @@
-const CACHE = 'vesper-v4';
+const CACHE = 'vesper-v5';
 
 self.addEventListener('install', (event) => {
   event.waitUntil(self.skipWaiting());

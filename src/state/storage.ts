@@ -32,7 +32,7 @@ export interface LovedMoment {
   suspensionRate: number;
 }
 
-const STATE_KEY = 'vesper.state.v3';
+const STATE_KEY = 'vesper.state.v5';
 const MOMENTS_KEY = 'vesper.moments.v1';
 
 const VALID_MODES = new Set<string>(['auto', 'aeolian', 'dorian', 'mixolydian', 'lydian', 'ionian', 'phrygian']);
@@ -42,7 +42,7 @@ const VALID_VOICINGS = new Set<string>(['auto', 'open', 'close', 'ethereal', 'dr
 export const DEFAULT_STATE: SavedState = {
   homeX: WORLDS[0].x, // Midnight Felt
   homeY: WORLDS[0].y,
-  wanderRadius: 0.42,
+  wanderRadius: 0,
   seed: 1042,
   gravityBias: 0.66,
   suspensionBias: 0.55,

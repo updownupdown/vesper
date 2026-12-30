@@ -235,6 +235,10 @@ export function TuneDrawer(props: TuneDrawerProps) {
                   <span className="mono">{critic.melStepPct}%</span>
                 </div>
                 <div className="critic-row">
+                  <span style={{ color: 'var(--text-soft)' }}>Unique 4-Chord Stretches</span>
+                  <span className="mono" style={{ color: 'var(--gold)' }}>{critic.unique4GramPct}%</span>
+                </div>
+                <div className="critic-row">
                   <span style={{ color: 'var(--text-soft)' }}>Lower-Interval Limit (Clean Bass)</span>
                   <span className="mono">{critic.lilCompliancePct}%</span>
                 </div>

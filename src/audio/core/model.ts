@@ -128,6 +128,8 @@ export interface GrammarChord {
   pivotToTonic?: number;
   pivotToMode?: ModeKey;
   pedalHeld?: boolean;
+  /** Applied secondary dominant target roots (relative to tonic) for strict resolution. */
+  resolvesToRoots?: number[];
 }
 
 export interface FormSection {
@@ -216,6 +218,7 @@ export interface CriticReport {
   cadRate: number;
   melStepPct: number;
   lilCompliancePct: number;
+  unique4GramPct: number;
   suspCount: number;
   mediantCount: number;
   pivotCount: number;
@@ -234,6 +237,7 @@ export interface ComposedEvening {
   totalSec: number;
   critic: CriticReport;
   isSleepCoda: boolean;
+  movementCount?: number;
 }
 
 // ---- Deterministic PRNG & Pure Helpers ----

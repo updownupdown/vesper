@@ -165,9 +165,10 @@ export function createAcousticBus(ctx: BaseAudioContext, space: RoomSpace, maste
   const wowDepthL = ctx.createGain();
   const wowDepthR = ctx.createGain();
   const flutterDepth = ctx.createGain();
-  wowDepthL.gain.value = space.tapeWow * 0.00135;
-  wowDepthR.gain.value = space.tapeWow * 0.00135;
-  flutterDepth.gain.value = space.tapeWow * 0.00016;
+  // Restrained analog tape drift (<= +-3 cents max pitch deviation) so harmony stays laser-clean in tune!
+  wowDepthL.gain.value = space.tapeWow * 0.00062;
+  wowDepthR.gain.value = space.tapeWow * 0.00062;
+  flutterDepth.gain.value = space.tapeWow * 0.00009;
 
   wowLfoL.connect(wowDepthL);
   wowLfoR.connect(wowDepthR);
@@ -180,6 +181,17 @@ export function createAcousticBus(ctx: BaseAudioContext, space: RoomSpace, maste
   wowLfoR.start();
   flutterLfo.start();
 
+  // Balanced low-end contour: clean 30 Hz sub-rumble filter + gentle low-shelf trim so bass is warm, never boomy!
+  const subRumbleHP = ctx.createBiquadFilter();
+  subRumbleHP.type = 'highpass';
+  subRumbleHP.frequency.value = 32;
+  subRumbleHP.Q.value = 0.7;
+
+  const bassTrim = ctx.createBiquadFilter();
+  bassTrim.type = 'lowshelf';
+  bassTrim.frequency.value = 115;
+  bassTrim.gain.value = -2.6;
+
   const tape = ctx.createWaveShaper();
   tape.curve = makeTapeCurve(space.tapeWarmth);
   tape.oversample = '2x';
@@ -187,14 +199,25 @@ export function createAcousticBus(ctx: BaseAudioContext, space: RoomSpace, maste
   const velvetShelf = ctx.createBiquadFilter();
   velvetShelf.type = 'highshelf';
   velvetShelf.frequency.value = 5400;
-  velvetShelf.gain.value = -2.2;
+  velvetShelf.gain.value = -2.0;
+
+  // Transparent Studio Glue Compressor: keeps loudness comfortably steady across sparse & full sections!
+  const glue = ctx.createDynamicsCompressor();
+  glue.threshold.value = -16;
+  glue.knee.value = 18;
+  glue.ratio.value = 2.6;
+  glue.attack.value = 0.035;
+  glue.release.value = 0.28;
+
+  const glueMakeup = ctx.createGain();
+  glueMakeup.gain.value = 1.16;
 
   const limiter = ctx.createDynamicsCompressor();
-  limiter.threshold.value = -7;
-  limiter.knee.value = 14;
-  limiter.ratio.value = 4.5;
-  limiter.attack.value = 0.01;
-  limiter.release.value = 0.18;
+  limiter.threshold.value = -5.5;
+  limiter.knee.value = 10;
+  limiter.ratio.value = 6.0;
+  limiter.attack.value = 0.008;
+  limiter.release.value = 0.16;
 
   const master = ctx.createGain();
   master.gain.value = masterVol;
@@ -219,9 +242,13 @@ export function createAcousticBus(ctx: BaseAudioContext, space: RoomSpace, maste
   splitter.connect(wowDelayR, 1);
   wowDelayL.connect(merger, 0, 0);
   wowDelayR.connect(merger, 0, 1);
-  merger.connect(tape);
+  merger.connect(subRumbleHP);
+  subRumbleHP.connect(bassTrim);
+  bassTrim.connect(tape);
   tape.connect(velvetShelf);
-  velvetShelf.connect(limiter);
+  velvetShelf.connect(glue);
+  glue.connect(glueMakeup);
+  glueMakeup.connect(limiter);
   limiter.connect(master);
   master.connect(gate);
   gate.connect(ctx.destination);
@@ -245,9 +272,9 @@ export function createAcousticBus(ctx: BaseAudioContext, space: RoomSpace, maste
       shimmerIn.gain.setTargetAtTime(Math.max(0.06, next.shimmer), when, 0.35);
       echoIn.gain.setTargetAtTime(next.echoMix, when, 0.35);
       wetLP.frequency.setTargetAtTime(Math.min(4400, next.dampHz * 1.45), when, 0.35);
-      wowDepthL.gain.setTargetAtTime(next.tapeWow * 0.00135, when, 0.45);
-      wowDepthR.gain.setTargetAtTime(next.tapeWow * 0.00135, when, 0.45);
-      flutterDepth.gain.setTargetAtTime(next.tapeWow * 0.00016, when, 0.45);
+      wowDepthL.gain.setTargetAtTime(next.tapeWow * 0.00062, when, 0.45);
+      wowDepthR.gain.setTargetAtTime(next.tapeWow * 0.00062, when, 0.45);
+      flutterDepth.gain.setTargetAtTime(next.tapeWow * 0.00009, when, 0.45);
       if (workletNode) {
         const mixParam = workletNode.parameters.get('mix');
         mixParam?.setTargetAtTime(Math.min(0.85, 0.25 + next.shimmer * 1.4), when, 0.35);

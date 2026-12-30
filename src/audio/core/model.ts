@@ -8,6 +8,10 @@ export type FormArchetype = 'aaba' | 'arch' | 'period' | 'ostinato' | 'sentence'
 
 export type CadenceKind = 'half' | 'deceptive' | 'plagal' | 'authentic' | 'open';
 
+export type CadenceStyle = 'auto' | 'open-plagal' | 'classical' | 'suspended';
+
+export type VoicingStyle = 'auto' | 'open' | 'close' | 'ethereal' | 'drop2';
+
 export type HarmonicFunction =
   | 'T'
   | 'T_EXT'

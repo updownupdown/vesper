@@ -464,6 +464,84 @@ button {
   border-top: 1px solid rgba(255, 255, 255, 0.08);
 }
 
+.gravity-sub-block {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 7px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.gravity-sub-label {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.gravity-pill-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+/* ---- Live Upcoming Chord Progression Preview Strip ---- */
+.upcoming-rail {
+  position: absolute;
+  top: 56px;
+  left: 16px;
+  z-index: 18;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  background: rgba(11, 15, 24, 0.66);
+  border: 1px solid rgba(224, 218, 204, 0.10);
+  backdrop-filter: blur(12px);
+  max-width: calc(100% - 32px);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.upcoming-rail::-webkit-scrollbar {
+  display: none;
+}
+
+.upcoming-item-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.upcoming-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 12px;
+  color: var(--text-muted);
+  transition: color 0.16s ease, background 0.16s ease;
+}
+
+.upcoming-chip:hover {
+  color: var(--text);
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.upcoming-chip.now {
+  color: var(--text);
+  font-weight: 600;
+  background: rgba(230, 198, 135, 0.14);
+}
+
+.upcoming-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
 /* ---- Bottom Transport Dock ---- */
 .transport-dock {
   z-index: 25;

@@ -464,6 +464,7 @@ export function voiceChord(
   c: GrammarChord,
   prevVoicing: [number, number, number, number] | null,
   tension = 0.3,
+  voicingStyle: 'auto' | 'open' | 'close' | 'ethereal' | 'drop2' = 'auto',
 ): [number, number, number, number] {
   let bass = 36 + mod(c.bassPc);
   if (bass < 36) bass += 12;
@@ -477,11 +478,24 @@ export function voiceChord(
   while (upperPcs.length < 3) upperPcs.push(c.bassPc);
   const threePcs = upperPcs.slice(0, 3);
 
-  const defaultTargets = tension < 0.45 ? [53, 62, 69] : [55, 61, 67];
-  const targets = prevVoicing ? [prevVoicing[1], prevVoicing[2], prevVoicing[3]] : defaultTargets;
-  const tenorFloor = bass < 40 ? bass + 12 : Math.max(50, bass + 7);
+  const defaultTargets =
+    voicingStyle === 'open'
+      ? [53, 64, 72]
+      : voicingStyle === 'close'
+        ? [54, 58, 62]
+        : voicingStyle === 'ethereal'
+          ? [60, 69, 77]
+          : voicingStyle === 'drop2'
+            ? [50, 62, 69]
+            : tension < 0.45
+              ? [53, 62, 69]
+              : [55, 61, 67];
 
-  let bestUpper: [number, number, number] = [53, 62, 69];
+  const targets = prevVoicing && voicingStyle === 'auto' ? [prevVoicing[1], prevVoicing[2], prevVoicing[3]] : defaultTargets;
+  const tenorFloor = bass < 40 ? bass + 12 : Math.max(50, bass + 7);
+  const maxCeiling = voicingStyle === 'ethereal' ? 82 : 76;
+
+  let bestUpper: [number, number, number] = [defaultTargets[0], defaultTargets[1], defaultTargets[2]];
   let bestCost = Infinity;
 
   for (const perm of PERMS3) {
@@ -492,8 +506,8 @@ export function voiceChord(
       if (m - targets[i] > 6) m -= 12;
       const minM = i === 0 ? tenorFloor : 52;
       while (m < minM) m += 12;
-      while (m > 76) m -= 12;
-      while (u.some((x) => Math.abs(x - m) <= 1) && m + 12 <= 78) m += 12;
+      while (m > maxCeiling) m -= 12;
+      while (u.some((x) => Math.abs(x - m) <= 1) && m + 12 <= maxCeiling + 2) m += 12;
       u.push(m);
     }
     u.sort((a, b) => a - b);
@@ -502,11 +516,9 @@ export function voiceChord(
     let cost = 0;
     for (let i = 0; i < 3; i++) {
       cost += Math.abs(u[i] - targets[i]);
-      // Gently pull back toward comfortable center register if voices drift too high/low
-      cost += Math.abs(u[i] - defaultTargets[i]) * 0.14;
+      cost += Math.abs(u[i] - defaultTargets[i]) * (voicingStyle === 'auto' ? 0.14 : 0.45);
     }
 
-    // Counterpoint: penalize parallel fifths & octaves against the bass
     if (prevVoicing) {
       const bassMove = bass - prevVoicing[0];
       if (bassMove !== 0) {
@@ -520,14 +532,14 @@ export function voiceChord(
             }
           }
         }
-        // Reward contrary motion in outer soprano voice!
         const sopMove = u[2] - prevVoicing[3];
         if (Math.sign(sopMove) === -Math.sign(bassMove)) cost -= 1.2;
       }
     }
 
-    // Reward open-10th clarity when calm
-    if (tension < 0.45 && u[1] - bass >= 14 && u[1] - bass <= 17) cost -= 0.8;
+    if ((voicingStyle === 'open' || (voicingStyle === 'auto' && tension < 0.45)) && u[1] - bass >= 14 && u[1] - bass <= 17) {
+      cost -= 0.9;
+    }
 
     if (cost < bestCost) {
       bestCost = cost;

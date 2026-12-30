@@ -1,10 +1,10 @@
 /**
- * Studio Acoustic Master Bus:
- *  - 10-Tap Stereo Early Reflections (13ms..81ms) + 3-Band Damped Cathedral/Hall/Chamber/Vault Convolution Reverb
- *  - Bandpassed Pure-5th & Octave Shimmer Halo (400Hz..4.2kHz, zero piercing hiss)
+ * Studio Acoustic Master Bus (v3 Granular Shimmer AudioWorklet):
+ *  - 10-Tap Stereo Early Reflections + 3-Band Damped Cathedral/Hall/Chamber/Vault Convolution Reverb
+ *  - True Pitch-Shifted Granular Shimmer Cloud AudioWorklet (+1 Octave & +5th Hann grains,
+ *    loaded non-blocking via `attachShimmerWorklet`, with graceful offline/fallback bandpassed shimmer!)
  *  - Stereo Dotted-Eighth Tape Echo (375ms / 500ms cross-fed, warm 1.9kHz damping)
  *  - Warm Analog Tape Saturation (2x oversampled soft tanh) + Brickwall Dynamics Limiter
- *  - Works identically in live AudioContext and OfflineAudioContext for lossless WAV export!
  */
 import { mulberry32, type RoomSpace } from '../core/model';
 
@@ -16,6 +16,7 @@ export interface AcousticBus {
   gate: GainNode;
   noiseBuf: AudioBuffer;
   updateSpace(space: RoomSpace, when: number): void;
+  attachShimmerWorklet(baseUrl: string): Promise<boolean>;
 }
 
 function buildStereoIR(ctx: BaseAudioContext, decaySec: number, dampHz: number, erMix: number): AudioBuffer {
@@ -26,7 +27,6 @@ function buildStereoIR(ctx: BaseAudioContext, decaySec: number, dampHz: number, 
   const R = buf.getChannelData(1);
   const rnd = mulberry32(99173);
 
-  // 10 Discrete Stereo Early Reflections (physical room walls & stone vault geometry)
   const erTaps: Array<[number, number, number]> = [
     [0.013, 0.54, 0.22],
     [0.019, 0.24, 0.51],
@@ -47,7 +47,6 @@ function buildStereoIR(ctx: BaseAudioContext, decaySec: number, dampHz: number, 
     }
   }
 
-  // Smooth diffuse late tail with frequency-dependent 2-pole damping
   let lpL = 0;
   let lpR = 0;
   let lp2L = 0;
@@ -98,13 +97,18 @@ export function createAcousticBus(ctx: BaseAudioContext, space: RoomSpace, maste
   wetLP.type = 'lowpass';
   wetLP.frequency.value = Math.min(4400, space.dampHz * 1.45);
 
-  // Bandpassed Shimmer return bus (silky 400Hz..4.2kHz halo!)
+  // Shimmer return bus: starts with silky bandpassed halo & upgrades seamlessly to AudioWorklet granular cloud!
   const shimmerIn = ctx.createGain();
-  shimmerIn.gain.value = space.shimmer;
+  shimmerIn.gain.value = Math.max(0.08, space.shimmer);
+  const fallbackShimGain = ctx.createGain();
+  fallbackShimGain.gain.value = 1.0;
   const shimBP = ctx.createBiquadFilter();
   shimBP.type = 'bandpass';
   shimBP.frequency.value = 1450;
   shimBP.Q.value = 0.65;
+
+  let workletNode: AudioWorkletNode | null = null;
+  let currentShimmerAmt = space.shimmer;
 
   // Stereo Dotted-Eighth Cross-Fed Tape Echo
   const echoIn = ctx.createGain();
@@ -166,7 +170,8 @@ export function createAcousticBus(ctx: BaseAudioContext, space: RoomSpace, maste
   dryIn.connect(mixSum);
   dryIn.connect(wetSend);
   shimmerIn.connect(shimBP);
-  shimBP.connect(conv);
+  shimBP.connect(fallbackShimGain);
+  fallbackShimGain.connect(conv);
   wetSend.connect(conv);
   conv.connect(wetHP);
   wetHP.connect(wetLP);
@@ -181,7 +186,6 @@ export function createAcousticBus(ctx: BaseAudioContext, space: RoomSpace, maste
   master.connect(gate);
   gate.connect(ctx.destination);
 
-  // Shared smooth Gaussian-like noise buffer for hammer felt / bow rosin / bellows breath
   const nLen = Math.floor(ctx.sampleRate * 1.5);
   const noiseBuf = ctx.createBuffer(1, nLen, ctx.sampleRate);
   const nd = noiseBuf.getChannelData(0);
@@ -196,10 +200,47 @@ export function createAcousticBus(ctx: BaseAudioContext, space: RoomSpace, maste
     gate,
     noiseBuf,
     updateSpace(next: RoomSpace, when: number) {
+      currentShimmerAmt = next.shimmer;
       wetSend.gain.setTargetAtTime(next.wet, when, 0.35);
-      shimmerIn.gain.setTargetAtTime(next.shimmer, when, 0.35);
+      shimmerIn.gain.setTargetAtTime(Math.max(0.06, next.shimmer), when, 0.35);
       echoIn.gain.setTargetAtTime(next.echoMix, when, 0.35);
       wetLP.frequency.setTargetAtTime(Math.min(4400, next.dampHz * 1.45), when, 0.35);
+      if (workletNode) {
+        const mixParam = workletNode.parameters.get('mix');
+        mixParam?.setTargetAtTime(Math.min(0.85, 0.25 + next.shimmer * 1.4), when, 0.35);
+      }
+    },
+    async attachShimmerWorklet(baseUrl: string): Promise<boolean> {
+      if (typeof AudioWorkletNode === 'undefined' || !('audioWorklet' in ctx)) return false;
+      try {
+        const prefix = baseUrl.endsWith('/') ? baseUrl : `${baseUrl}/`;
+        await ctx.audioWorklet.addModule(`${prefix}shimmer-worklet.js`);
+        const node = new AudioWorkletNode(ctx, 'vesper-shimmer', {
+          numberOfInputs: 1,
+          numberOfOutputs: 1,
+          outputChannelCount: [2],
+          parameterData: {
+            mix: Math.min(0.85, 0.25 + currentShimmerAmt * 1.4),
+            feedback: 0.32,
+          },
+        });
+        const cloudGain = ctx.createGain();
+        cloudGain.gain.setValueAtTime(0.0001, ctx.currentTime);
+        cloudGain.gain.linearRampToValueAtTime(0.75, ctx.currentTime + 0.6);
+
+        // Route shimmerIn -> Granular Pitch-Shifted Shimmer Cloud -> Cathedral Reverb & gentle dry halo!
+        shimmerIn.connect(node);
+        node.connect(cloudGain);
+        cloudGain.connect(conv);
+        cloudGain.connect(mixSum);
+
+        // Gently duck the fallback bandpass shimmer so the true granular cloud takes center stage
+        fallbackShimGain.gain.setTargetAtTime(0.25, ctx.currentTime, 0.4);
+        workletNode = node;
+        return true;
+      } catch {
+        return false;
+      }
     },
   };
 }

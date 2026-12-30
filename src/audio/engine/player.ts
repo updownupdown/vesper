@@ -1,13 +1,12 @@
 /**
- * Vesper Real-Time Lookahead Scheduler & Offline Lossless WAV Renderer (v2 Seamless Morph).
+ * Vesper Real-Time Lookahead Scheduler & Offline Lossless WAV Renderer (v3).
  *
- * Key guarantees:
- *  - `updateEveningSeamless()`: morphs upcoming harmonies on Gravity / Pace / Voice tweaks
- *    WITHOUT closing AudioContext, cutting reverb tails, or resetting the clock!
- *  - Non-interrupting `setLoopRange()`: toggling Study Loop never kills AudioContext or jumps
- *    if already inside the bracket — playback smoothly wraps at the bracket end!
- *  - Organic human piano phrasing (hand independence, micro-rubato, expressive roll, pedal foley)
- *    & unhurried breathing Solaris steelpan ostinato!
+ * New in v3:
+ *  - True Pitch-Shifted Granular Shimmer Cloud AudioWorklet (`bus.attachShimmerWorklet`)
+ *  - Neighbor-Zone Round-Robin hit counters on piano, steelpan & wood
+ *  - Staggered Mid-Chord Orchestral Entrances (viola swells at ~28%, high glass/violin harmonic blooms at ~50%)
+ *  - Interactive Hold / Freeze Harmony (`setHoldActive`) — infinitely sustains & re-blooms the active chord
+ *    while letting Voicing, Gravity & Voice Mix morph the live held cloud, then resumes smoothly!
  */
 import { chordAtTime, stopAtTime } from '../core/composer';
 import {
@@ -52,7 +51,7 @@ export class VesperPlayer {
   private volume = 0.78;
   private muted = false;
 
-  private audioOrigin = 0; // audioCtx.currentTime corresponding to evening t = 0
+  private audioOrigin = 0;
   private pausedAt = 0;
   private schedTimer = 0;
   private scheduledChords = new Set<number>();
@@ -61,9 +60,16 @@ export class VesperPlayer {
   private loopRange: LoopRange | null = null;
   private voiceEnergy = new Map<VoiceKey, number>();
 
+  // Hold / Freeze Harmony performance mode
+  private holdActive = false;
+  private heldSec = 0;
+  private nextHoldBloomAudio = 0;
+  private holdCycle = 0;
+  private hitCounter = 0;
+
   onEnded?: () => void;
 
-  constructor(baseUrl: string) {
+  constructor(private readonly baseUrl: string) {
     this.bank = new SampleBank(baseUrl);
     for (const k of VOICE_KEYS) this.voiceEnergy.set(k, 0);
   }
@@ -72,10 +78,10 @@ export class VesperPlayer {
     this.bank.setProgressListener(fn);
   }
 
-  /** Hard-replaces the evening (used for new seed, Atlas Home jump, or Sleep Coda). */
   setEvening(evening: ComposedEvening, seekSec?: number): void {
     this.evening = evening;
     this.loopRange = null;
+    this.holdActive = false;
     const target = seekSec !== undefined ? clamp(seekSec, 0, Math.max(0, evening.totalSec - 0.1)) : 0;
     this.pausedAt = target;
     this.scheduledChords.clear();
@@ -83,7 +89,8 @@ export class VesperPlayer {
     this.lastStopIdx = -1;
 
     if (this.ctx) {
-      void this.bank.ensureVoices(this.ctx, this.activeVoicesIn(evening));
+      const st = stopAtTime(evening, target);
+      void this.bank.ensureVoices(this.ctx, this.activeVoicesInStop(st));
     }
 
     if (this.playing && this.ctx && this.bus) {
@@ -91,10 +98,7 @@ export class VesperPlayer {
     }
   }
 
-  /**
-   * Seamlessly morphs upcoming harmonies in-place (Gravity, Suspension, Chromatic, Pace, Voice Mix)
-   * WITHOUT stopping AudioContext, cutting reverb tails, or resetting the timeline!
-   */
+  /** Seamlessly morphs upcoming harmonies (and active voicing while held!) without interrupting AudioContext. */
   updateEveningSeamless(evening: ComposedEvening): void {
     const curSec = this.getCurrentTime();
     const active = chordAtTime(evening, curSec);
@@ -102,7 +106,6 @@ export class VesperPlayer {
 
     this.evening = evening;
 
-    // Preserve already-scheduled past/active chords & notes; clear only future indices so the new score plays next!
     for (const idx of [...this.scheduledChords]) {
       if (idx > keepIdx) this.scheduledChords.delete(idx);
     }
@@ -114,26 +117,27 @@ export class VesperPlayer {
     }
 
     if (this.ctx) {
-      void this.bank.ensureVoices(this.ctx, this.activeVoicesIn(evening));
+      const st = stopAtTime(evening, curSec);
+      void this.bank.ensureVoices(this.ctx, this.activeVoicesInStop(st));
       if (this.bus && this.playing) {
-        const st = stopAtTime(evening, curSec);
         this.bus.updateSpace(st.space, this.ctx.currentTime);
+        if (this.holdActive) {
+          // Immediately cross-bloom the newly re-voiced / morphed held chord!
+          this.nextHoldBloomAudio = Math.min(this.nextHoldBloomAudio, this.ctx.currentTime + 0.15);
+        }
         this.tickScheduler();
       }
     }
   }
 
-  /**
-   * Non-interrupting Study Loop toggle: never kills AudioContext or cuts audio!
-   * If already inside `[startSec, endSec]`, lets the current chord finish naturally and wraps smoothly.
-   */
+  /** Non-interrupting Study Loop toggle: never tears down AudioContext or cuts audio. */
   setLoopRange(range: LoopRange | null): void {
     this.loopRange = range;
     if (!range) return;
+    if (this.holdActive) this.setHoldActive(false);
     const cur = this.getCurrentTime();
     if (cur < range.startSec - 0.1 || cur > range.endSec - 0.1) {
       if (this.playing && this.ctx) {
-        // Gentle timeline glide without tearing down AudioContext or reverb tails!
         this.audioOrigin = this.ctx.currentTime + 0.06 - range.startSec;
         this.scheduledChords.clear();
         this.scheduledNotes.clear();
@@ -142,6 +146,41 @@ export class VesperPlayer {
         this.pausedAt = range.startSec;
       }
     }
+  }
+
+  /** Interactive Hold / Freeze Harmony: sustains & organically re-blooms the active chord until released! */
+  setHoldActive(active: boolean): void {
+    if (active === this.holdActive) return;
+    if (active) {
+      this.heldSec = this.getCurrentTime();
+      this.holdActive = true;
+      this.holdCycle = 0;
+      if (this.ctx && this.playing) {
+        // Trigger a gentle sustaining bloom right away so the held harmony never dips
+        this.nextHoldBloomAudio = this.ctx.currentTime + 0.18;
+        this.tickScheduler();
+      }
+    } else {
+      this.holdActive = false;
+      if (this.ctx && this.playing && this.evening) {
+        // Resume seamlessly from the exact frozen timeline coordinate!
+        this.audioOrigin = this.ctx.currentTime - this.heldSec;
+        const activeChord = chordAtTime(this.evening, this.heldSec);
+        const keepIdx = activeChord ? activeChord.index : -1;
+        for (const idx of [...this.scheduledChords]) {
+          if (idx > keepIdx) this.scheduledChords.delete(idx);
+        }
+        this.scheduledNotes.clear();
+        for (let i = 0; i < this.evening.melody.length; i++) {
+          if (this.evening.melody[i].t <= this.heldSec + 0.05) this.scheduledNotes.add(i);
+        }
+        this.tickScheduler();
+      }
+    }
+  }
+
+  get isHoldActive(): boolean {
+    return this.holdActive;
   }
 
   getLoopRange(): LoopRange | null {
@@ -154,6 +193,7 @@ export class VesperPlayer {
 
   getCurrentTime(): number {
     if (!this.evening) return 0;
+    if (this.holdActive) return this.heldSec;
     if (!this.playing || !this.ctx) return this.pausedAt;
     return clamp(this.ctx.currentTime - this.audioOrigin, 0, this.evening.totalSec + 2.5);
   }
@@ -192,7 +232,10 @@ export class VesperPlayer {
     const stop = stopAtTime(this.evening, startFrom);
     this.bus = createAcousticBus(this.ctx, stop.space, this.muted ? 0 : Math.pow(this.volume, 1.35));
 
-    // Load the active stop's voices first so startup stays lightweight & click-free
+    // Attach true Granular Pitch-Shifted Shimmer AudioWorklet asynchronously (zero startup block!)
+    void this.bus.attachShimmerWorklet(this.baseUrl);
+
+    // Stage active stop's CC0/CC-BY voices first, then queue remaining evening voices lazily
     void this.bank.ensureVoices(this.ctx, this.activeVoicesInStop(stop)).then(() => {
       if (this.ctx && this.evening && epoch === this.playEpoch) {
         void this.bank.ensureVoices(this.ctx, this.activeVoicesIn(this.evening));
@@ -208,6 +251,10 @@ export class VesperPlayer {
     this.scheduledNotes.clear();
     this.lastStopIdx = stop.index;
     this.playing = true;
+    if (this.holdActive) {
+      this.heldSec = startFrom;
+      this.nextHoldBloomAudio = now + 0.1;
+    }
 
     this.tickScheduler();
     window.clearInterval(this.schedTimer);
@@ -242,6 +289,7 @@ export class VesperPlayer {
     if (!this.evening) return;
     const clamped = clamp(sec, 0, Math.max(0, this.evening.totalSec - 0.1));
     this.pausedAt = clamped;
+    if (this.holdActive) this.heldSec = clamped;
     if (this.playing) {
       void this.restartAt(clamped);
     }
@@ -283,9 +331,22 @@ export class VesperPlayer {
   private tickScheduler(): void {
     if (!this.playing || !this.ctx || !this.bus || !this.evening) return;
     const nowAudio = this.ctx.currentTime;
+
+    // Hold / Freeze Harmony mode: periodically re-bloom lush sustained layers of the active chord!
+    if (this.holdActive) {
+      if (nowAudio >= this.nextHoldBloomAudio - 0.5) {
+        const ch = chordAtTime(this.evening, this.heldSec);
+        const st = stopAtTime(this.evening, this.heldSec);
+        if (ch) {
+          this.renderHoldBloom(this.ctx, this.bus, ch, st.mix, Math.max(nowAudio + 0.05, this.nextHoldBloomAudio));
+          this.nextHoldBloomAudio = Math.max(nowAudio + 0.05, this.nextHoldBloomAudio) + 5.2;
+        }
+      }
+      return;
+    }
+
     const curSec = nowAudio - this.audioOrigin;
 
-    // Handle Theory Companion Loop-on-Tap cleanly without destroying AudioContext!
     if (this.loopRange && curSec >= this.loopRange.endSec - 0.18) {
       this.audioOrigin = nowAudio + 0.08 - this.loopRange.startSec;
       this.scheduledChords.clear();
@@ -293,7 +354,6 @@ export class VesperPlayer {
       return;
     }
 
-    // Handle piece / evening end
     if (curSec >= this.evening.totalSec + 2.8) {
       if (this.evening.isSleepCoda) {
         void this.pause();
@@ -307,7 +367,6 @@ export class VesperPlayer {
       return;
     }
 
-    // Update room acoustics smoothly when crossing into a new Journey Stop
     const stop = stopAtTime(this.evening, Math.max(0, curSec));
     if (stop.index !== this.lastStopIdx) {
       this.lastStopIdx = stop.index;
@@ -316,7 +375,6 @@ export class VesperPlayer {
 
     const horizonSec = curSec + 2.0;
 
-    // Schedule upcoming chords inside lookahead window
     for (const c of this.evening.chords) {
       if (c.at > horizonSec) break;
       if (c.at + c.dur < curSec - 0.1) continue;
@@ -327,7 +385,6 @@ export class VesperPlayer {
       this.renderChord(this.ctx, this.bus, c, chordStop.mix, Math.max(nowAudio + 0.01, when), true);
     }
 
-    // Schedule upcoming Viterbi melody & Tintinnabuli notes
     for (let i = 0; i < this.evening.melody.length; i++) {
       const n = this.evening.melody[i];
       if (n.t > horizonSec) break;
@@ -344,6 +401,62 @@ export class VesperPlayer {
 
   private bumpVoice(v: VoiceKey, level: number): void {
     this.voiceEnergy.set(v, Math.max(this.voiceEnergy.get(v) ?? 0, clamp(level, 0, 1)));
+  }
+
+  /** Renders an infinite living ambient cloud bloom while Hold / Freeze Harmony is engaged. */
+  private renderHoldBloom(
+    ctx: BaseAudioContext,
+    bus: AcousticBus,
+    c: ComposedChord,
+    mix: Record<VoiceKey, number>,
+    t0: number,
+  ): void {
+    const cyc = this.holdCycle++;
+    const [bass, u1, u2, u3] = c.voicing;
+    const dur = 6.2;
+
+    if (mix.sub > 0.04) {
+      const subMidi = bass > 41 ? bass - 12 : bass;
+      triggerSub(ctx, bus, t0, subMidi, dur, mix.sub * 0.65);
+      this.bumpVoice('sub', mix.sub * 0.65);
+    }
+    if (mix.strings > 0.04) {
+      const sV = mix.strings * 0.72;
+      triggerHeldVoice(ctx, bus, this.bank, 'strings', t0, u1, dur, sV * 0.85, 0.28, false);
+      triggerHeldVoice(ctx, bus, this.bank, 'strings', t0 + 0.35, u2, dur * 0.95, sV * 0.82, -0.24, false);
+      triggerHeldVoice(ctx, bus, this.bank, 'strings', t0 + 1.4, u3 + (cyc % 2 === 0 ? 0 : 12), dur * 0.85, sV * 0.62, -0.4, false);
+      this.bumpVoice('strings', sV);
+    }
+    if (mix.harmonium > 0.04) {
+      triggerHeldVoice(ctx, bus, this.bank, 'harmonium', t0 + 0.1, bass + 12, dur, mix.harmonium * 0.65, -0.18, false);
+      this.bumpVoice('harmonium', mix.harmonium * 0.65);
+    }
+    if (mix.pipeOrgan > 0.04) {
+      triggerHeldVoice(ctx, bus, this.bank, 'pipeOrgan', t0 + 0.2, u1, dur, mix.pipeOrgan * 0.62, 0.1, false);
+      this.bumpVoice('pipeOrgan', mix.pipeOrgan * 0.62);
+    }
+    if (mix.glass > 0.04 || mix.strings > 0.3) {
+      const gV = Math.max(mix.glass, 0.28) * 0.65;
+      triggerHeldVoice(ctx, bus, this.bank, 'glass', t0 + 0.9, u3 + 12, dur * 0.88, gV, 0.35, false);
+      this.bumpVoice('glass', gV);
+    }
+    if (mix.piano > 0.04) {
+      // Whisper-soft Salamander pp droplets & sympathetic resonance over the frozen harmony
+      const notes = [u1, u3, u2, bass + 12];
+      const pickA = notes[cyc % notes.length];
+      const pickB = notes[(cyc + 2) % notes.length];
+      triggerPiano(ctx, bus, this.bank, t0 + 0.15, pickA, 4.2, mix.piano * 0.36, -0.15, false, Math.max(0.7, c.intimacy), this.hitCounter++);
+      triggerPiano(ctx, bus, this.bank, t0 + 2.55, pickB, 4.0, mix.piano * 0.40, 0.18, true, Math.max(0.7, c.intimacy), this.hitCounter++);
+      triggerSympatheticHalo(ctx, bus, t0 + 0.2, bass + 12, dur, mix.piano * 0.6);
+      this.bumpVoice('piano', mix.piano * 0.42);
+    }
+    if (mix.steelpan > 0.06) {
+      const pool = [u1, u2, u3, u1 + 12];
+      for (let i = 0; i < 4; i++) {
+        triggerMallet(ctx, bus, this.bank, 'steelpan', t0 + i * 1.15, pool[(cyc + i) % pool.length], mix.steelpan * 0.56, i % 2 ? 0.28 : -0.28, this.hitCounter++);
+      }
+      this.bumpVoice('steelpan', mix.steelpan * 0.56);
+    }
   }
 
   private renderChord(
@@ -367,16 +480,14 @@ export class VesperPlayer {
       if (live) this.bumpVoice('sub', v);
     }
 
-    // 2. Organic Felt Piano (Human chord-roll, hand separation, pedal foley, sympathetic halo!)
+    // 2. Multi-Velocity Organic Felt & Una Corda Piano (with Round-Robin & Pedal Foley!)
     if (mix.piano > 0.04) {
       const baseVel = mix.piano * (0.42 + 0.36 * d);
-      // Expressive organic roll: more intimate = gentler, wider unhurried hand roll
       const roll = 0.026 + c.intimacy * 0.028 + (c.isArrival ? 0.018 : 0);
       const j = () => (rnd() - 0.5) * 0.011;
 
       if (live) {
         this.bumpVoice('piano', baseVel);
-        // Realistic sustain pedal lift + gentle re-depress on chord change
         triggerFoley(ctx, bus, this.bank, 'pedalOff', Math.max(0, t0 - 0.09), c.intimacy, c.index);
         triggerFoley(ctx, bus, this.bank, 'pedalOn', Math.max(0, t0 + 0.04), c.intimacy, c.index + 1);
         this.midi.sendNote(bass, baseVel * 0.85, c.dur, delayMs, 0);
@@ -384,37 +495,37 @@ export class VesperPlayer {
         this.midi.sendNote(u2, baseVel * 0.70, c.dur, delayMs + roll * 2000, 0);
       }
 
-      triggerPiano(ctx, bus, this.bank, t0, bass, c.dur * 1.12, baseVel * (0.86 + (rnd() - 0.5) * 0.06), -0.22, false, c.intimacy);
-      triggerPiano(ctx, bus, this.bank, t0 + roll + j(), u1, c.dur * 1.04, baseVel * (0.64 + (rnd() - 0.5) * 0.07), -0.06, false, c.intimacy);
-      triggerPiano(ctx, bus, this.bank, t0 + roll * 2.05 + j(), u2, c.dur * 1.0, baseVel * (0.68 + (rnd() - 0.5) * 0.07), 0.10, false, c.intimacy);
+      // Soft bass & inner voices sit in the lush Salamander pp <-> Osiris blend zone!
+      triggerPiano(ctx, bus, this.bank, t0, bass, c.dur * 1.12, baseVel * (0.80 + (rnd() - 0.5) * 0.06), -0.22, false, c.intimacy, this.hitCounter++);
+      triggerPiano(ctx, bus, this.bank, t0 + roll + j(), u1, c.dur * 1.04, baseVel * (0.56 + (rnd() - 0.5) * 0.06), -0.06, false, c.intimacy, this.hitCounter++);
+      triggerPiano(ctx, bus, this.bank, t0 + roll * 2.05 + j(), u2, c.dur * 1.0, baseVel * (0.60 + (rnd() - 0.5) * 0.06), 0.10, false, c.intimacy, this.hitCounter++);
 
-      // Real Mid-Chord 4-3 / 9-8 Suspension Resolution!
       if (c.suspension) {
         const diffUp = mod(c.suspension.heldPc - u3);
         const heldMidi = u3 + (diffUp > 6 ? diffUp - 12 : diffUp);
         const stepDown = mod(c.suspension.heldPc - c.suspension.resolvePc);
         const resMidi = heldMidi - (stepDown <= 2 ? stepDown : 1);
         const resAt = t0 + c.dur * c.suspension.resolveAt * c.rubato;
-        triggerPiano(ctx, bus, this.bank, t0 + roll * 3.1 + j(), heldMidi, c.dur * c.suspension.resolveAt, baseVel * 0.94, 0.22, true, c.intimacy);
-        triggerPiano(ctx, bus, this.bank, resAt, resMidi, c.dur * (1 - c.suspension.resolveAt) + 0.5, baseVel * 0.78, 0.22, true, c.intimacy);
+        triggerPiano(ctx, bus, this.bank, t0 + roll * 3.1 + j(), heldMidi, c.dur * c.suspension.resolveAt, baseVel * 0.94, 0.22, true, c.intimacy, this.hitCounter++);
+        triggerPiano(ctx, bus, this.bank, resAt, resMidi, c.dur * (1 - c.suspension.resolveAt) + 0.5, baseVel * 0.76, 0.22, true, c.intimacy, this.hitCounter++);
         if (live) {
           this.midi.sendNote(heldMidi, baseVel * 0.9, c.dur * c.suspension.resolveAt, delayMs + roll * 3100, 0);
           this.midi.sendNote(resMidi, baseVel * 0.78, c.dur * (1 - c.suspension.resolveAt), delayMs + c.dur * c.suspension.resolveAt * 1000, 0);
         }
       } else {
-        triggerPiano(ctx, bus, this.bank, t0 + roll * 3.15 + j(), u3, c.dur * 1.08, baseVel * 1.02, 0.22, true, c.intimacy);
+        triggerPiano(ctx, bus, this.bank, t0 + roll * 3.15 + j(), u3, c.dur * 1.08, baseVel * 1.0, 0.22, true, c.intimacy, this.hitCounter++);
         if (live) this.midi.sendNote(u3, baseVel * 1.0, c.dur, delayMs + roll * 3150, 0);
       }
 
-      // Gentle, expressive LH inner breath notes (sparse & lyrical, never mechanical!)
-      if (d > 0.36 && c.dur > 4.4) {
+      // Whisper-soft inner accompaniment using Salamander pp layer (`vel ~0.35..0.46`)!
+      if (d > 0.34 && c.dur > 4.4) {
         const breathStep = (c.dur / 4) * c.rubato;
         const inner = [u1, u2, bass + 12];
         const slots = d > 0.62 ? [1, 2, 3] : [1, 3];
         for (const s of slots) {
           const at = t0 + s * breathStep + (rnd() - 0.5) * 0.025;
           if (at < t0 + c.dur - 0.55) {
-            const shape = s === 2 ? 0.54 : 0.44;
+            const shape = s === 2 ? 0.48 : 0.38;
             triggerPiano(
               ctx,
               bus,
@@ -426,12 +537,12 @@ export class VesperPlayer {
               -0.08 + s * 0.06,
               false,
               c.intimacy,
+              this.hitCounter++,
             );
           }
         }
       }
 
-      // Real-Time Sympathetic String Resonance Halo!
       if (c.intimacy > 0.45) {
         triggerSympatheticHalo(ctx, bus, t0 + 0.06, bass + 12, c.dur * 0.96, baseVel);
       }
@@ -440,16 +551,20 @@ export class VesperPlayer {
       }
     }
 
-    // 3. Chamber Strings (3-chair seating + messa di voce + delayed vibrato bloom!)
+    // 3. Chamber Strings with Staggered Mid-Chord Living Entrances!
     if (mix.strings > 0.04 && d > 0.18) {
       const sVel = mix.strings * smoothstep((d - 0.16) / 0.65) * 0.88;
       if (sVel > 0.04) {
         if (live) this.bumpVoice('strings', sVel);
-        // Cello (right-center), Viola (center-left), Violin I (left)
+        // Cello foundation lands at beat 0
         triggerHeldVoice(ctx, bus, this.bank, 'strings', t0, u1, c.dur, sVel * 0.88, 0.28, false);
-        triggerHeldVoice(ctx, bus, this.bank, 'strings', t0 + 0.22, u2, c.dur * 0.95, sVel * 0.84, -0.24, false);
-        if (d > 0.48) {
-          triggerHeldVoice(ctx, bus, this.bank, 'strings', t0 + 0.42, u3 + 12, c.dur * 0.90, sVel * 0.68, -0.44, false);
+        // On long contemplative chords (>= 6.2s), Viola swells in organically ~26% into the chord!
+        const violaDelay = c.dur >= 6.2 ? c.dur * 0.26 : 0.24;
+        triggerHeldVoice(ctx, bus, this.bank, 'strings', t0 + violaDelay, u2, Math.max(2.4, c.dur - violaDelay + 0.45), sVel * 0.84, -0.24, false);
+        // High Violin harmonic blooms gently halfway through long chords, eliding smoothly into next harmony!
+        if (d > 0.40 && c.dur >= 5.5) {
+          const vlnDelay = c.dur >= 6.8 ? c.dur * 0.46 : 0.42;
+          triggerHeldVoice(ctx, bus, this.bank, 'strings', t0 + vlnDelay, u3 + 12, Math.max(2.8, c.dur - vlnDelay + 1.1), sVel * 0.64, -0.44, false);
         }
         if (c.suspension && d > 0.38) {
           const diffUp = mod(c.suspension.heldPc - u3);
@@ -466,7 +581,8 @@ export class VesperPlayer {
       const hVel = mix.harmonium * (0.36 + 0.52 * d);
       if (live) this.bumpVoice('harmonium', hVel);
       triggerHeldVoice(ctx, bus, this.bank, 'harmonium', t0, bass + 12, c.dur, hVel, -0.18, false);
-      triggerHeldVoice(ctx, bus, this.bank, 'harmonium', t0 + 0.16, u2, c.dur * 0.95, hVel * 0.74, 0.18, false);
+      const midDelay = c.dur >= 6.8 ? c.dur * 0.22 : 0.16;
+      triggerHeldVoice(ctx, bus, this.bank, 'harmonium', t0 + midDelay, u2, Math.max(2.4, c.dur - midDelay + 0.3), hVel * 0.74, 0.18, false);
     }
 
     if (mix.pipeOrgan > 0.04 && d > 0.12) {
@@ -478,14 +594,15 @@ export class VesperPlayer {
       }
     }
 
-    // 5. Breathy Tape Clarinet (enters with organic rests on alternating phrases)
+    // 5. Breathy Tape Clarinet
     if (mix.clarinet > 0.06 && d > 0.26 && c.index % 2 === 0) {
       const cVel = mix.clarinet * (0.45 + 0.44 * d);
       if (live) this.bumpVoice('clarinet', cVel);
-      triggerHeldVoice(ctx, bus, this.bank, 'clarinet', t0 + 0.32, u2, c.dur * 0.72, cVel, -0.16, true);
+      const cDelay = c.dur >= 6.5 ? c.dur * 0.18 : 0.32;
+      triggerHeldVoice(ctx, bus, this.bank, 'clarinet', t0 + cDelay, u2, c.dur * 0.68, cVel, -0.16, true);
     }
 
-    // 6. Orbital Steelpan (Unhurried, breathing Solaris ostinato — spacious, never rushed!)
+    // 6. Orbital Steelpan (Unhurried Solaris Ostinato with Round-Robin!)
     if (mix.steelpan > 0.06) {
       const step = 0.36 * c.rubato;
       const pool = [u1, u2, u3, u1 + 12];
@@ -493,15 +610,13 @@ export class VesperPlayer {
       if (live) this.bumpVoice('steelpan', mix.steelpan * (0.48 + 0.48 * d));
       for (let s = 0; s < count; s++) {
         const beat = s % 8;
-        // Spacious hypnotic Solaris pattern: 0, 3, 5 (and occasional 6 on fuller sections), letting echo bloom!
         const carry =
           beat === 0 || beat === 3 || beat === 5 || (d > 0.56 && beat === 6) || (d > 0.74 && beat === 2);
         if (!carry) continue;
-        // Natural dynamic ebb/flow over the long 9s chord
         const wave = 0.78 + 0.22 * Math.sin((s / Math.max(1, count)) * Math.PI);
         const m = pool[(beat === 0 ? 0 : beat === 3 ? 2 : beat === 5 ? 1 : 3) % pool.length];
         const pVel = mix.steelpan * (beat === 0 ? 0.82 : beat === 5 ? 0.68 : 0.52) * (0.5 + 0.45 * d) * wave;
-        triggerMallet(ctx, bus, this.bank, 'steelpan', t0 + s * step + (rnd() - 0.5) * 0.012, m, pVel, beat % 2 ? 0.26 : -0.26);
+        triggerMallet(ctx, bus, this.bank, 'steelpan', t0 + s * step + (rnd() - 0.5) * 0.012, m, pVel, beat % 2 ? 0.26 : -0.26, this.hitCounter++);
       }
     }
 
@@ -513,15 +628,16 @@ export class VesperPlayer {
       for (let s = 0; s < count; s++) {
         if (s % 3 !== 0 && !(d > 0.62 && s % 3 === 2)) continue;
         const m = pool[s % pool.length];
-        triggerMallet(ctx, bus, this.bank, 'wood', t0 + s * step + (rnd() - 0.5) * 0.012, m, mix.wood * (0.42 + 0.38 * d), s % 2 ? -0.3 : 0.3);
+        triggerMallet(ctx, bus, this.bank, 'wood', t0 + s * step + (rnd() - 0.5) * 0.012, m, mix.wood * (0.42 + 0.38 * d), s % 2 ? -0.3 : 0.3, this.hitCounter++);
       }
     }
 
-    // 7. Bowed Glass Shimmer
-    if (mix.glass > 0.06 && d > 0.26) {
+    // 7. Bowed Glass Shimmer (enters mid-chord on long chords for shimmering cinematic air!)
+    if (mix.glass > 0.06 && d > 0.24) {
       const gVel = mix.glass * d * 0.82;
       if (live) this.bumpVoice('glass', gVel);
-      triggerHeldVoice(ctx, bus, this.bank, 'glass', t0 + 0.3, u3 + 12, c.dur * 0.9, gVel, -0.38, false);
+      const gDelay = c.dur >= 6.5 ? c.dur * 0.36 : 0.3;
+      triggerHeldVoice(ctx, bus, this.bank, 'glass', t0 + gDelay, u3 + 12, Math.max(2.6, c.dur - gDelay + 1.2), gVel, 0.38, false);
     }
   }
 
@@ -537,8 +653,8 @@ export class VesperPlayer {
     const delayMs = live && ctx instanceof AudioContext ? Math.max(0, (when - ctx.currentTime) * 1000) : 0;
 
     if (mix.piano > 0.22) {
-      const v = n.vel * mix.piano * 1.12;
-      triggerPiano(ctx, bus, this.bank, when, n.midi, n.dur * 1.18, v, 0.14, true, chord.intimacy);
+      const v = n.vel * mix.piano * 1.1;
+      triggerPiano(ctx, bus, this.bank, when, n.midi, n.dur * 1.18, v, 0.14, true, chord.intimacy, this.hitCounter++);
       if (live) {
         this.bumpVoice('piano', v);
         this.midi.sendNote(n.midi, v, n.dur, delayMs, 1);
@@ -559,7 +675,6 @@ export class VesperPlayer {
       }
     }
 
-    // Arvo Pärt Tintinnabuli accompanying triad T-voice!
     if (n.tintinnabuliMidi !== undefined && mix.strings > 0.2 && chord.density > 0.3) {
       const tv = n.vel * mix.strings * 0.7;
       triggerHeldVoice(ctx, bus, this.bank, 'strings', when + 0.06, n.tintinnabuliMidi, n.dur * 1.25, tv, 0.24, true);

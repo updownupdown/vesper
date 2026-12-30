@@ -1,7 +1,7 @@
 /**
  * Deterministic Shareable Composition URL Hash + Private Local "Moments That Moved Me" Preference Learner.
  */
-import { clamp, type ModeKey } from '../audio/core/model';
+import { clamp, type CadenceStyle, type ModeKey, type VoicingStyle } from '../audio/core/model';
 import { ATLAS_HEIGHT, ATLAS_WIDTH, WORLDS } from '../audio/core/worlds';
 
 export interface SavedState {
@@ -12,6 +12,8 @@ export interface SavedState {
   gravityBias: number;
   suspensionBias: number;
   chromaticBias: number;
+  cadenceStyle: CadenceStyle;
+  voicingStyle: VoicingStyle;
   modeOverride: ModeKey | 'auto';
   paceScale: number;
 }
@@ -30,10 +32,12 @@ export interface LovedMoment {
   suspensionRate: number;
 }
 
-const STATE_KEY = 'vesper.state.v2';
+const STATE_KEY = 'vesper.state.v3';
 const MOMENTS_KEY = 'vesper.moments.v1';
 
 const VALID_MODES = new Set<string>(['auto', 'aeolian', 'dorian', 'mixolydian', 'lydian', 'ionian', 'phrygian']);
+const VALID_CADENCES = new Set<string>(['auto', 'open-plagal', 'classical', 'suspended']);
+const VALID_VOICINGS = new Set<string>(['auto', 'open', 'close', 'ethereal', 'drop2']);
 
 export const DEFAULT_STATE: SavedState = {
   homeX: WORLDS[0].x, // Midnight Felt
@@ -43,11 +47,13 @@ export const DEFAULT_STATE: SavedState = {
   gravityBias: 0.66,
   suspensionBias: 0.55,
   chromaticBias: 0.50,
+  cadenceStyle: 'auto',
+  voicingStyle: 'auto',
   modeOverride: 'auto',
   paceScale: 1.0,
 };
 
-/** Parses shareable URL hash `#x=475&y=205&w=0.42&s=1042&g=0.66&su=0.55&ch=0.50&m=auto` if present, else localStorage. */
+/** Parses shareable URL hash if present, else localStorage. */
 export function loadInitialState(): SavedState {
   if (typeof window !== 'undefined' && window.location.hash.length > 2) {
     const p = new URLSearchParams(window.location.hash.slice(1));
@@ -58,6 +64,8 @@ export function loadInitialState(): SavedState {
     const g = Number(p.get('g'));
     const su = Number(p.get('su'));
     const ch = Number(p.get('ch'));
+    const cs = p.get('cs') ?? 'auto';
+    const vo = p.get('vo') ?? 'auto';
     const m = p.get('m') ?? 'auto';
     if (Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(s)) {
       return {
@@ -68,6 +76,8 @@ export function loadInitialState(): SavedState {
         gravityBias: Number.isFinite(g) ? clamp(g, 0, 1) : DEFAULT_STATE.gravityBias,
         suspensionBias: Number.isFinite(su) ? clamp(su, 0, 1) : DEFAULT_STATE.suspensionBias,
         chromaticBias: Number.isFinite(ch) ? clamp(ch, 0, 1) : DEFAULT_STATE.chromaticBias,
+        cadenceStyle: VALID_CADENCES.has(cs) ? (cs as CadenceStyle) : 'auto',
+        voicingStyle: VALID_VOICINGS.has(vo) ? (vo as VoicingStyle) : 'auto',
         modeOverride: VALID_MODES.has(m) ? (m as ModeKey | 'auto') : 'auto',
         paceScale: 1.0,
       };
@@ -86,6 +96,8 @@ export function loadInitialState(): SavedState {
         gravityBias: clamp(Number(parsed.gravityBias ?? DEFAULT_STATE.gravityBias), 0, 1),
         suspensionBias: clamp(Number(parsed.suspensionBias ?? DEFAULT_STATE.suspensionBias), 0, 1),
         chromaticBias: clamp(Number(parsed.chromaticBias ?? DEFAULT_STATE.chromaticBias), 0, 1),
+        cadenceStyle: VALID_CADENCES.has(String(parsed.cadenceStyle)) ? (parsed.cadenceStyle as CadenceStyle) : 'auto',
+        voicingStyle: VALID_VOICINGS.has(String(parsed.voicingStyle)) ? (parsed.voicingStyle as VoicingStyle) : 'auto',
         paceScale: clamp(Number(parsed.paceScale ?? 1.0), 0.65, 1.6),
       };
     }
@@ -104,7 +116,7 @@ export function persistState(s: SavedState): void {
 }
 
 export function buildShareUrl(s: SavedState): string {
-  const hash = `#x=${Math.round(s.homeX)}&y=${Math.round(s.homeY)}&w=${s.wanderRadius.toFixed(2)}&s=${s.seed}&g=${s.gravityBias.toFixed(2)}&su=${s.suspensionBias.toFixed(2)}&ch=${s.chromaticBias.toFixed(2)}&m=${s.modeOverride}`;
+  const hash = `#x=${Math.round(s.homeX)}&y=${Math.round(s.homeY)}&w=${s.wanderRadius.toFixed(2)}&s=${s.seed}&g=${s.gravityBias.toFixed(2)}&su=${s.suspensionBias.toFixed(2)}&ch=${s.chromaticBias.toFixed(2)}&cs=${s.cadenceStyle}&vo=${s.voicingStyle}&m=${s.modeOverride}`;
   return `${window.location.origin}${window.location.pathname}${hash}`;
 }
 

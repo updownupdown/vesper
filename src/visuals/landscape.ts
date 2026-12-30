@@ -72,6 +72,7 @@ export interface LandscapeVisualState {
   density: number;
   moonLit: number;
   loopAlpha: number;
+  holdAlpha: number;
   badgeY: [number, number, number, number];
   /** Smoothed normalized ridge heights [0..1] across screen X so Gravity morphs smoothly! */
   ridgeNorm: [Float32Array, Float32Array, Float32Array, Float32Array];
@@ -94,6 +95,7 @@ export function createLandscapeState(): LandscapeVisualState {
     density: 0.32,
     moonLit: 0.72,
     loopAlpha: 0,
+    holdAlpha: 0,
     badgeY: [0, 0, 0, 0],
     ridgeNorm: [
       new Float32Array(RIDGE_SAMPLES),
@@ -110,6 +112,7 @@ export interface LandscapeRenderOpts {
   liveClock: number;
   voiceLevels: Record<VoiceKey, number>;
   loopRange?: { startSec: number; endSec: number } | null;
+  holdActive?: boolean;
   state: LandscapeVisualState;
   gravityBias?: number;
 }
@@ -438,7 +441,7 @@ export function renderLandscape(canvas: HTMLCanvasElement, opts: LandscapeRender
   if (!c) return;
   c.setTransform(dpr, 0, 0, dpr, 0, 0);
 
-  const { evening, curSec, liveClock, voiceLevels, loopRange, state } = opts;
+  const { evening, curSec, liveClock, voiceLevels, loopRange, holdActive, state } = opts;
   const isMobile = w < 640;
 
   const dt = state.initialized ? clamp(liveClock - state.lastFrameSec, 0.004, 0.1) : 1;
@@ -454,7 +457,7 @@ export function renderLandscape(canvas: HTMLCanvasElement, opts: LandscapeRender
   const away = curChord?.away ?? 0;
   const targetLit = clamp(1 - away * 0.13 - targetTension * 0.16, 0.24, 1.0);
 
-  // Smoothly morph palette, atmospheric glow, moon phase & loop bracket alpha (ZERO snapping!)
+  // Smoothly morph palette, atmospheric glow, moon phase & loop/hold alphas (ZERO snapping!)
   state.skyTop = lerpRgb(state.skyTop, targetPal.skyTop, alpha);
   state.skyBot = lerpRgb(state.skyBot, targetPal.skyBot, alpha);
   state.glow = lerpRgb(state.glow, targetPal.glow, alpha);
@@ -465,6 +468,7 @@ export function renderLandscape(canvas: HTMLCanvasElement, opts: LandscapeRender
   state.density = lerp(state.density, targetDensity, alpha);
   state.moonLit = lerp(state.moonLit, targetLit, alpha);
   state.loopAlpha = lerp(state.loopAlpha, loopRange ? 1 : 0, alpha * 1.4);
+  state.holdAlpha = lerp(state.holdAlpha, holdActive ? 1 : 0, alpha * 1.4);
 
   const nowX = playheadXOf(w);
   const pxPerSec = pxPerSecOf(w, evening.totalSec);
@@ -529,7 +533,7 @@ export function renderLandscape(canvas: HTMLCanvasElement, opts: LandscapeRender
 
   // 2. Volumetric Moon Corona + Crescent/Phase Disc + Subtle Craters + Tilted Pitch Constellation
   const moonX = isMobile ? nowX + Math.min(82, w * 0.22) : nowX + Math.min(185, w * 0.19);
-  const moonY = h * (isMobile ? 0.21 : 0.22);
+  const moonY = h * (isMobile ? 0.27 : 0.25);
   const moonR = isMobile ? Math.max(18, Math.min(25, w * 0.062)) : Math.max(20, Math.min(31, h * 0.056));
 
   const corona = c.createRadialGradient(moonX, moonY, moonR * 0.4, moonX, moonY, moonR * 4.8);
@@ -810,14 +814,25 @@ export function renderLandscape(canvas: HTMLCanvasElement, opts: LandscapeRender
     drawCurve((ch) => ch.intimacy, 'rgba(196,155,212,0.42)');
   }
 
-  // 6. Crisp Vertical Ivory Playhead + Mockup-Faithful Instrument Medallions (Desktop) / 5-Dot Pills (Mobile)
+  // 6. Crisp Vertical Ivory Playhead + Breathing Hold-Chord Aura + Instrument Medallions
+  if (state.holdAlpha > 0.01) {
+    const pulse = 0.72 + 0.28 * Math.sin(liveClock * 1.15);
+    const hw = 48 * pulse;
+    const hg = c.createLinearGradient(nowX - hw, 0, nowX + hw, 0);
+    hg.addColorStop(0, rgb(state.glow, 0));
+    hg.addColorStop(0.5, rgb(state.glow, 0.20 * state.holdAlpha * pulse));
+    hg.addColorStop(1, rgb(state.glow, 0));
+    c.fillStyle = hg;
+    c.fillRect(nowX - hw, h * 0.05, hw * 2, h * 0.9);
+  }
+
   const pg = c.createLinearGradient(0, h * 0.04, 0, h * 0.96);
   pg.addColorStop(0, 'rgba(255,250,240,0)');
-  pg.addColorStop(0.14, 'rgba(255,250,240,0.88)');
-  pg.addColorStop(0.88, 'rgba(255,250,240,0.82)');
+  pg.addColorStop(0.14, state.holdAlpha > 0.3 ? 'rgba(246,216,144,0.96)' : 'rgba(255,250,240,0.88)');
+  pg.addColorStop(0.88, state.holdAlpha > 0.3 ? 'rgba(246,216,144,0.88)' : 'rgba(255,250,240,0.82)');
   pg.addColorStop(1, 'rgba(255,250,240,0)');
   c.strokeStyle = pg;
-  c.lineWidth = 1.4;
+  c.lineWidth = 1.4 + state.holdAlpha * 0.7;
   c.beginPath();
   c.moveTo(nowX, h * 0.04);
   c.lineTo(nowX, h * 0.96);
@@ -830,9 +845,11 @@ export function renderLandscape(canvas: HTMLCanvasElement, opts: LandscapeRender
   while (activeVoices.length < 4) activeVoices.push('sub');
   const ridgeVoices = [...activeVoices].reverse(); // bottom (0) -> top (3)
 
+  const topBound = h * 0.25;
+  const botBound = h * (isMobile ? 0.84 : 0.76);
   const minGap = isMobile ? 42 : 66;
-  const targetYs = [0, 1, 2, 3].map((k) => ridgeYAtX(k, nowX));
-  for (let pass = 0; pass < 10; pass++) {
+  const targetYs = [0, 1, 2, 3].map((k) => clamp(ridgeYAtX(k, nowX), topBound, botBound));
+  for (let pass = 0; pass < 14; pass++) {
     for (let i = 0; i < 3; i++) {
       const gap = minGap - (targetYs[i] - targetYs[i + 1]);
       if (gap > 0) {
@@ -840,9 +857,16 @@ export function renderLandscape(canvas: HTMLCanvasElement, opts: LandscapeRender
         targetYs[i + 1] -= gap * 0.5;
       }
     }
+    // Keep within vertical stage bounds while preserving spacing
+    if (targetYs[0] > botBound) {
+      const shift = targetYs[0] - botBound;
+      for (let i = 0; i < 4; i++) targetYs[i] -= shift;
+    }
+    if (targetYs[3] < topBound) {
+      const shift = topBound - targetYs[3];
+      for (let i = 0; i < 4; i++) targetYs[i] += shift;
+    }
   }
-  const topBound = h * 0.25;
-  const botBound = h * (isMobile ? 0.84 : 0.76);
   for (let k = 0; k < 4; k++) {
     const clampedY = clamp(targetYs[k], topBound, botBound);
     state.badgeY[k] = state.badgeY[k] === 0 ? clampedY : lerp(state.badgeY[k], clampedY, alpha * 1.4);

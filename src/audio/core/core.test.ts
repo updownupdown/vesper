@@ -132,6 +132,36 @@ describe('Vesper music theory & generative composition core', () => {
     expect(last.fn).toBe('T');
   });
 
+  it('respects CadenceStyle (open-plagal removes authentic cadences) and VoicingStyle (ethereal lifts register cleanly)', () => {
+    const openPlagal = composeEvening({
+      homeX: 475,
+      homeY: 205,
+      wanderRadius: 0,
+      seed: 1042,
+      gravityBias: 0.65,
+      cadenceStyle: 'open-plagal',
+      voicingStyle: 'ethereal',
+      modeOverride: 'auto',
+    });
+    expect(openPlagal.sections.some((s) => s.cadence === 'authentic')).toBe(false);
+    expect(openPlagal.critic.lilCompliancePct).toBe(100);
+
+    const closeWarm = composeEvening({
+      homeX: 475,
+      homeY: 205,
+      wanderRadius: 0,
+      seed: 1042,
+      gravityBias: 0.65,
+      cadenceStyle: 'classical',
+      voicingStyle: 'close',
+      modeOverride: 'auto',
+    });
+    const avgTopEth = openPlagal.chords.reduce((s, c) => s + c.voicing[3], 0) / openPlagal.chords.length;
+    const avgTopClose = closeWarm.chords.reduce((s, c) => s + c.voicing[3], 0) / closeWarm.chords.length;
+    expect(avgTopEth).toBeGreaterThan(avgTopClose + 5);
+    expect(closeWarm.critic.lilCompliancePct).toBe(100);
+  });
+
   it('encodes valid PCM16 stereo WAV headers and samples', () => {
     const l = new Float32Array([0, 0.5, -0.5, 1.2]);
     const r = new Float32Array([0, -0.5, 0.5, -1.2]);

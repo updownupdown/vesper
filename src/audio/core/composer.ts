@@ -1,7 +1,8 @@
 /**
- * Full Evening Composer: orchestrates Topographic Atlas waypoints, 3D Emotional Arcs,
+ * Full Evening Composer: orchestrates Topographic Atlas waypoints, C1-continuous 3D Emotional Arcs,
  * Modal-Functional Grammar, 2-Chord Pivot Modulations, Single-Cell Motif Unity,
- * Proustian cross-stop callbacks, and Adaptive Musical Coda Sleep-Timer endings.
+ * Proustian cross-stop callbacks, Adaptive Musical Coda Sleep-Timer endings,
+ * and zero-interruption live score morphing (`morphEveningFrom`).
  */
 import { buildFormSections } from './arc';
 import { evaluateEvening } from './critic';
@@ -39,24 +40,46 @@ export interface ComposeOptions {
   /** 0 = stay home; 0.1..1.0 = wander through nearby or distant Atlas soundworlds. */
   wanderRadius: number;
   seed: number;
-  /** Listener's Harmonic Gravity control (0..1; 0.5 = world's natural gravity). */
+  /** Listener's Harmonic Gravity control (0..1; 0 = Weightless, 0.5 = Drifting, 0.85+ = Rooted). */
   gravityBias: number;
+  /** Optional Suspension Ache bias (0..1; 0.5 = world's natural suspension rate). */
+  suspensionBias?: number;
+  /** Optional Chromatic Color bias (0..1; 0.5 = world's natural chromatic mediants). */
+  chromaticBias?: number;
   /** Optional mode override ('auto' lets each Atlas stop choose its own mode). */
   modeOverride: ModeKey | 'auto';
-  /** Optional user voice mix trims (-1..+1 relative offset, or absolute override). */
+  /** Optional user voice mix trims (absolute override 0..1). */
   voiceOverrides?: Partial<Record<VoiceKey, number>>;
-  /** Optional pace multiplier (0.6 = faster .. 1.6 = slower). */
+  /** Optional pace multiplier (0.65 = flowing .. 1.6 = glacial). */
   paceScale?: number;
-  /** When true, composes a gentle 35-second Adaptive Musical Coda ending cleanly in stillness. */
+  /** When true, composes a gentle Adaptive Musical Coda ending cleanly in stillness. */
   sleepCoda?: boolean;
   /** Optional personal preference bias learned from "Moments That Moved Me" bookmarks. */
   tasteBias?: { chromaticDelta: number; suspensionDelta: number; gravityDelta: number };
 }
 
+function applyDnaControls(
+  base: JourneyStop['dna'],
+  opts: ComposeOptions,
+): JourneyStop['dna'] {
+  const suspDelta = opts.suspensionBias !== undefined ? (opts.suspensionBias - 0.5) * 0.85 : 0;
+  const chromDelta = opts.chromaticBias !== undefined ? (opts.chromaticBias - 0.5) * 0.85 : 0;
+  const lowGravPedal = opts.gravityBias < 0.45 ? (0.45 - opts.gravityBias) * 0.65 : 0;
+  return {
+    ...base,
+    mode: opts.modeOverride === 'auto' ? base.mode : opts.modeOverride,
+    chromaticism: clamp(base.chromaticism + chromDelta + (opts.tasteBias?.chromaticDelta ?? 0), 0, 0.95),
+    suspensionRate: clamp(base.suspensionRate + suspDelta + (opts.tasteBias?.suspensionDelta ?? 0), 0.05, 0.95),
+    pedalBias: clamp(base.pedalBias + lowGravPedal, 0.1, 0.95),
+  };
+}
+
 export function composeEvening(opts: ComposeOptions): ComposedEvening {
   const rnd = mulberry32(opts.seed);
-  const gravityScale = clamp(0.35 + opts.gravityBias * 1.25 + (opts.tasteBias?.gravityDelta ?? 0), 0.25, 1.65);
-  const paceScale = clamp(opts.paceScale ?? 1.0, 0.6, 1.7);
+  const gravityScale = clamp(0.32 + opts.gravityBias * 1.28 + (opts.tasteBias?.gravityDelta ?? 0), 0.25, 1.68);
+  // Lower gravity gently slows harmonic rhythm so weightless chords float even longer
+  const gravityPace = lerp(1.16, 0.94, clamp(opts.gravityBias));
+  const paceScale = clamp(opts.paceScale ?? 1.0, 0.65, 1.7) * gravityPace;
 
   const waypoints = opts.sleepCoda
     ? [{ x: opts.homeX, y: opts.homeY }]
@@ -76,12 +99,7 @@ export function composeEvening(opts: ComposeOptions): ComposedEvening {
 
   waypoints.forEach((wp, stopIdx) => {
     const spot = blendAtlasAt(wp.x, wp.y);
-    const dna = {
-      ...spot.dna,
-      mode: opts.modeOverride === 'auto' ? spot.dna.mode : opts.modeOverride,
-      chromaticism: clamp(spot.dna.chromaticism + (opts.tasteBias?.chromaticDelta ?? 0), 0, 0.95),
-      suspensionRate: clamp(spot.dna.suspensionRate + (opts.tasteBias?.suspensionDelta ?? 0), 0.1, 0.95),
-    };
+    const dna = applyDnaControls(spot.dna, opts);
 
     const mix = { ...spot.mix };
     if (opts.voiceOverrides) {
@@ -100,6 +118,7 @@ export function composeEvening(opts: ComposeOptions): ComposedEvening {
     });
 
     const palette = buildPalette(spot.tonic, dna.mode, dna);
+    let thematicAnchor: GrammarChord | null = null;
 
     for (const sec of sections) {
       // Intentional negative-space breath before stripped coda / Proustian return!
@@ -108,39 +127,48 @@ export function composeEvening(opts: ComposeOptions): ComposedEvening {
       }
       const secStart = t;
 
-      const rawSeq = sec.isPivot
+      const rawSeq: GrammarChord[] = sec.isPivot
         ? buildPivotBridge(prevTonic, prevMode, spot.tonic, dna.mode, dna)
-        : composePhraseChords(palette, sec, prevChord, dna, gravityScale, rnd);
+        : composePhraseChords(palette, sec, prevChord, dna, gravityScale, rnd, thematicAnchor);
+
+      if (sec.motifOp === 'state' && rawSeq.length > 0 && !thematicAnchor) {
+        thematicAnchor = rawSeq[0];
+      }
 
       const secChords: ComposedChord[] = [];
       const N = rawSeq.length;
+      // Coherent multi-chord pedal run for orbital / ambient worlds (never jittery coin-flips!)
+      const holdPedalRun = !sec.isPivot && dna.pedalBias > 0.65 && sec.motifOp !== 'climax';
 
       for (let k = 0; k < N; k++) {
         let c: GrammarChord = { ...rawSeq[k] };
         if (
-          !sec.isPivot &&
-          ((dna.pedalBias > 0.68 && sec.motifOp !== 'climax') || (sec.motifOp === 'fade' && k === N - 1))
+          (holdPedalRun && k < N - 1 && (k > 0 || c.root === 0)) ||
+          (!sec.isPivot && sec.motifOp === 'fade' && k === N - 1)
         ) {
-          if (k > 0 && rnd() < dna.pedalBias * 0.72) {
-            c = { ...c, bass: 0, bassPc: mod(c.tonic), pedalHeld: true };
-          }
+          c = { ...c, bass: 0, bassPc: mod(c.tonic), pedalHeld: true };
         }
 
         const u = N > 1 ? k / (N - 1) : 1;
-        const density = lerp(sec.d0, sec.d1, u);
-        let targetTension = lerp(sec.t0, sec.t1, u);
-        if (k === N - 1 && (sec.cadence === 'plagal' || sec.cadence === 'authentic')) targetTension = Math.min(targetTension, 0.16);
-        else if (k === N - 2 && (sec.cadence === 'authentic' || sec.cadence === 'deceptive')) targetTension = Math.max(targetTension, 0.72);
-        const intimacy = lerp(sec.i0, sec.i1, u);
-
-        // Harmonic rhythm: cadential acceleration before arrival, broad breathing on arrival!
-        let paceMul = 1.0;
-        if (k === 0) paceMul = 1.12;
-        else if (k === N - 2 && N >= 4) paceMul = 0.73;
-        else if (k === N - 1 && (sec.cadence === 'authentic' || sec.cadence === 'plagal' || sec.cadence === 'deceptive')) {
-          paceMul = 1.4;
+        const smoothU = 0.5 - 0.5 * Math.cos(u * Math.PI);
+        const density = lerp(sec.d0, sec.d1, smoothU);
+        let targetTension = lerp(sec.t0, sec.t1, smoothU);
+        if (k === N - 1 && (sec.cadence === 'plagal' || sec.cadence === 'authentic')) {
+          targetTension = Math.min(targetTension, lerp(0.24, 0.14, clamp(gravityScale / 1.3)));
+        } else if (k === N - 2 && (sec.cadence === 'authentic' || sec.cadence === 'deceptive')) {
+          targetTension = Math.max(targetTension, lerp(0.56, 0.76, clamp(gravityScale / 1.3)));
         }
-        if (sec.motifOp === 'fade') paceMul *= 1.28;
+        const intimacy = lerp(sec.i0, sec.i1, smoothU);
+
+        // Unhurried, realistic harmonic rhythm: tonic/pedal pillars breathe long, cadential pickups stay poised
+        let paceMul = 1.0;
+        if (k === 0) paceMul = 1.14;
+        else if (k === N - 2 && N >= 4) paceMul = 0.88;
+        else if (k === N - 1 && (sec.cadence === 'authentic' || sec.cadence === 'plagal' || sec.cadence === 'deceptive')) {
+          paceMul = 1.36;
+        }
+        if (c.fn === 'T' || c.pedalHeld) paceMul *= 1.08;
+        if (sec.motifOp === 'fade') paceMul *= 1.24;
         const dur = dna.baseSec * paceMul * paceScale;
 
         const suspension = sec.isPivot ? null : detectSuspension(prevChord, c, dna, rnd);
@@ -149,7 +177,7 @@ export function composeEvening(opts: ComposeOptions): ComposedEvening {
         const symbol = formatChordSymbol(c);
         const isArrival =
           k === N - 1 && (sec.cadence === 'authentic' || sec.cadence === 'plagal' || sec.cadence === 'deceptive');
-        const rubato = k === N - 2 && N >= 4 ? 1.14 : sec.motifOp === 'fade' ? 1.12 : 1.0;
+        const rubato = k === N - 2 && N >= 4 ? 1.1 : sec.motifOp === 'fade' ? 1.12 : 1.0;
 
         const composed: ComposedChord = {
           ...c,
@@ -231,6 +259,195 @@ export function composeEvening(opts: ComposeOptions): ComposedEvening {
     totalSec: t,
     critic,
     isSleepCoda: !!opts.sleepCoda,
+  };
+}
+
+/**
+ * Seamlessly morphs an already-playing Evening from `curSec` onward when Gravity,
+ * Suspension, Chromatic Color, Pace, or Voice Mix changes — NEVER resetting the clock
+ * or interrupting the currently sounding chord!
+ *
+ * Keeps all chords `0..curIdx` and their melody intact, then smoothly re-composes the
+ * upcoming chords starting from `curChord` as the voice-leading anchor.
+ */
+export function morphEveningFrom(
+  prev: ComposedEvening,
+  curSec: number,
+  opts: ComposeOptions,
+): ComposedEvening {
+  if (!prev.chords.length || curSec <= 0.1) {
+    return composeEvening(opts);
+  }
+  const curChord = chordAtTime(prev, curSec);
+  if (!curChord || curChord.index >= prev.chords.length - 1) {
+    return composeEvening(opts);
+  }
+
+  // Keep prefix [0 .. curChord.index] completely untouched so current audio & landscape never snap!
+  const keepIdx = curChord.index;
+  const keptChords = prev.chords.slice(0, keepIdx + 1).map((c) => ({ ...c }));
+  const keptMelody = prev.melody.filter((n) => n.chordIdx <= keepIdx).map((n) => ({ ...n }));
+
+  const gravityScale = clamp(0.32 + opts.gravityBias * 1.28 + (opts.tasteBias?.gravityDelta ?? 0), 0.25, 1.68);
+  const gravityPace = lerp(1.16, 0.94, clamp(opts.gravityBias));
+  const paceScale = clamp(opts.paceScale ?? 1.0, 0.65, 1.7) * gravityPace;
+
+  // Deterministic RNG derived from seed + gravity state so small tweaks smoothly evolve future harmonies
+  const morphSalt =
+    Math.round(opts.gravityBias * 100) * 131 +
+    Math.round((opts.suspensionBias ?? 0.5) * 100) * 37 +
+    Math.round((opts.chromaticBias ?? 0.5) * 100) * 17;
+  const rnd = mulberry32((opts.seed ^ (morphSalt * 2654435761)) >>> 0);
+
+  const stops: JourneyStop[] = prev.stops.map((s) => {
+    const spot = blendAtlasAt(s.x, s.y);
+    const dna = applyDnaControls(spot.dna, opts);
+    const mix = { ...spot.mix };
+    if (opts.voiceOverrides) {
+      for (const k of VOICE_KEYS) {
+        if (opts.voiceOverrides[k] !== undefined) mix[k] = clamp(opts.voiceOverrides[k]!, 0, 1);
+      }
+    }
+    return { ...s, dna, mix };
+  });
+
+  const sections = prev.sections.map((s) => ({ ...s }));
+  const allChords: ComposedChord[] = [...keptChords];
+  const allMelody: ComposedNote[] = [...keptMelody];
+
+  let prevChord: GrammarChord = keptChords[keepIdx];
+  let prevVoicing: [number, number, number, number] = keptChords[keepIdx].voicing;
+  let t = keptChords[keepIdx].at + keptChords[keepIdx].dur;
+
+  // Find which section contains keepIdx and finish its remaining chords, then compose subsequent sections
+  const curSecKey = keptChords[keepIdx].sectionKey;
+  const curSecPos = sections.findIndex((s) => s.key === curSecKey);
+
+  for (let si = Math.max(0, curSecPos); si < sections.length; si++) {
+    const sec = sections[si];
+    const stop = stops[sec.stopIndex] ?? stops[0];
+    const dna = stop.dna;
+    const palette = buildPalette(stop.tonic, dna.mode, dna);
+
+    const alreadyInSec = si === curSecPos ? keptChords.filter((c) => c.sectionKey === sec.key).length : 0;
+    const remainCount = sec.chords - alreadyInSec;
+    if (remainCount <= 0) {
+      sec.end = t;
+      continue;
+    }
+
+    if (si > curSecPos && sec.breathBefore && stop.breathSec > 0) {
+      t += stop.breathSec;
+    }
+    const secStart = si === curSecPos ? sec.start : t;
+
+    const subSec: FormSection = { ...sec, chords: remainCount };
+    const prevStop = stops[Math.max(0, sec.stopIndex - 1)];
+    const rawSeq =
+      sec.isPivot && si > curSecPos && prevStop
+        ? buildPivotBridge(prevStop.tonic, prevStop.dna.mode, stop.tonic, dna.mode, dna)
+        : composePhraseChords(palette, subSec, prevChord, dna, gravityScale, rnd);
+
+    const newSecChords: ComposedChord[] = [];
+    const N = sec.chords;
+    const holdPedalRun = !sec.isPivot && dna.pedalBias > 0.65 && sec.motifOp !== 'climax';
+
+    for (let r = 0; r < rawSeq.length; r++) {
+      const k = alreadyInSec + r;
+      let c: GrammarChord = { ...rawSeq[r] };
+      if ((holdPedalRun && k < N - 1 && (k > 0 || c.root === 0)) || (!sec.isPivot && sec.motifOp === 'fade' && k === N - 1)) {
+        c = { ...c, bass: 0, bassPc: mod(c.tonic), pedalHeld: true };
+      }
+
+      const u = N > 1 ? k / (N - 1) : 1;
+      const smoothU = 0.5 - 0.5 * Math.cos(u * Math.PI);
+      const density = lerp(sec.d0, sec.d1, smoothU);
+      let targetTension = lerp(sec.t0, sec.t1, smoothU);
+      if (k === N - 1 && (sec.cadence === 'plagal' || sec.cadence === 'authentic')) {
+        targetTension = Math.min(targetTension, lerp(0.24, 0.14, clamp(gravityScale / 1.3)));
+      } else if (k === N - 2 && (sec.cadence === 'authentic' || sec.cadence === 'deceptive')) {
+        targetTension = Math.max(targetTension, lerp(0.56, 0.76, clamp(gravityScale / 1.3)));
+      }
+      const intimacy = lerp(sec.i0, sec.i1, smoothU);
+
+      let paceMul = 1.0;
+      if (k === 0) paceMul = 1.14;
+      else if (k === N - 2 && N >= 4) paceMul = 0.88;
+      else if (k === N - 1 && (sec.cadence === 'authentic' || sec.cadence === 'plagal' || sec.cadence === 'deceptive')) {
+        paceMul = 1.36;
+      }
+      if (c.fn === 'T' || c.pedalHeld) paceMul *= 1.08;
+      if (sec.motifOp === 'fade') paceMul *= 1.24;
+      const dur = dna.baseSec * paceMul * paceScale;
+
+      const suspension = sec.isPivot ? null : detectSuspension(prevChord, c, dna, rnd);
+      const voicing = voiceChord(c, prevVoicing, c.tension);
+      const vlDist = voiceLeadingDist(prevChord, c);
+      const symbol = formatChordSymbol(c);
+      const isArrival =
+        k === N - 1 && (sec.cadence === 'authentic' || sec.cadence === 'plagal' || sec.cadence === 'deceptive');
+      const rubato = k === N - 2 && N >= 4 ? 1.1 : sec.motifOp === 'fade' ? 1.12 : 1.0;
+
+      const composed: ComposedChord = {
+        ...c,
+        index: allChords.length,
+        stopIndex: sec.stopIndex,
+        at: t,
+        dur,
+        symbol,
+        voicing,
+        vlDist,
+        density,
+        targetTension,
+        intimacy,
+        sectionKey: sec.key,
+        sectionLabel: sec.label,
+        cadence: k === N - 1 ? sec.cadence : null,
+        suspension,
+        isArrival,
+        rubato,
+        motifOp: sec.motifOp,
+        tag: '',
+        why: '',
+        away: chordAway(c),
+      };
+      const exp = explainChordEvent(composed, sec, k, N);
+      composed.tag = exp.tag;
+      composed.why = exp.why;
+
+      allChords.push(composed);
+      newSecChords.push(composed);
+      prevChord = c;
+      prevVoicing = voicing;
+      t += dur;
+    }
+
+    sec.start = secStart;
+    sec.end = t;
+    if (newSecChords.length) {
+      const phraseNotes = composePhraseMelody(newSecChords, prev.motif, subSec, dna.tintinnabuli, dna.hemiola, rnd);
+      allMelody.push(...phraseNotes);
+    }
+  }
+
+  // Recompute stop boundaries cleanly from updated sections
+  for (const st of stops) {
+    const stSecs = sections.filter((s) => s.stopIndex === st.index);
+    if (stSecs.length) {
+      st.startSec = stSecs[0].start;
+      st.endSec = stSecs[stSecs.length - 1].end;
+    }
+  }
+
+  const critic = evaluateEvening(allChords, allMelody, sections);
+  return {
+    ...prev,
+    stops,
+    sections,
+    chords: allChords,
+    melody: allMelody,
+    totalSec: t,
+    critic,
   };
 }
 

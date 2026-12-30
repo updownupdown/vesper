@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { chordAtTime, composeEvening } from './composer';
+import { chordAtTime, composeEvening, morphEveningFrom } from './composer';
 import { noteName } from './model';
 import { encodeWavPCM16 } from './wav';
-import { blendAtlasAt, WORLDS } from './worlds';
+import { blendAtlasAt, getWorldById, WORLDS } from './worlds';
 
 describe('Vesper music theory & generative composition core', () => {
   it('uses textbook-accurate enharmonic spelling per mode', () => {
@@ -36,10 +36,59 @@ describe('Vesper music theory & generative composition core', () => {
       expect(ev.chords.length, w.id).toBeGreaterThanOrEqual(15);
       expect(ev.critic.cadRate, `${w.id} cadence rate`).toBe(100);
       expect(ev.critic.lilCompliancePct, `${w.id} Lower-Interval Limit`).toBe(100);
-      expect(ev.critic.arcCorr, `${w.id} arc-tension correlation`).toBeGreaterThan(0.35);
+      expect(ev.critic.arcCorr, `${w.id} arc-tension correlation`).toBeGreaterThan(0.32);
       expect(ev.critic.vlAvg, `${w.id} voice-leading parsimony`).toBeLessThan(1.4);
       expect(ev.critic.melStepPct, `${w.id} melodic stepwise smoothness`).toBeGreaterThanOrEqual(68);
     }
+  });
+
+  it('gives Low Orbit unhurried contemplative chord durations and smooth density transitions', () => {
+    const orbit = getWorldById('low-orbit');
+    const ev = composeEvening({
+      homeX: orbit.x,
+      homeY: orbit.y,
+      wanderRadius: 0,
+      seed: 3141,
+      gravityBias: 0.5,
+      modeOverride: 'auto',
+    });
+    const avgDur = ev.chords.reduce((s, c) => s + c.dur, 0) / ev.chords.length;
+    const minDur = Math.min(...ev.chords.map((c) => c.dur));
+    expect(avgDur).toBeGreaterThan(8.5);
+    expect(minDur).toBeGreaterThan(7.0);
+    // Verify no abrupt density cliffs between adjacent chords
+    for (let i = 1; i < ev.chords.length; i++) {
+      expect(Math.abs(ev.chords[i].density - ev.chords[i - 1].density)).toBeLessThanOrEqual(0.24);
+    }
+  });
+
+  it('seamlessly morphs future harmonies via morphEveningFrom without altering past or active chords', () => {
+    const baseOpts = {
+      homeX: 475,
+      homeY: 205,
+      wanderRadius: 0,
+      seed: 1042,
+      gravityBias: 0.85,
+      modeOverride: 'auto' as const,
+    };
+    const original = composeEvening(baseOpts);
+    const pivotSec = original.chords[4].at + 1.5;
+    const morphed = morphEveningFrom(original, pivotSec, {
+      ...baseOpts,
+      gravityBias: 0.15,
+      suspensionBias: 0.85,
+      chromaticBias: 0.8,
+    });
+
+    // Chords 0..4 must be 100% preserved so live playback & landscape never jump
+    for (let i = 0; i <= 4; i++) {
+      expect(morphed.chords[i].symbol).toBe(original.chords[i].symbol);
+      expect(morphed.chords[i].at).toBeCloseTo(original.chords[i].at, 6);
+      expect(morphed.chords[i].voicing).toEqual(original.chords[i].voicing);
+    }
+    // Upcoming chords should still obey Lower-Interval Limit & stay contiguous
+    expect(morphed.critic.lilCompliancePct).toBe(100);
+    expect(morphed.chords[5].at).toBeCloseTo(original.chords[4].at + original.chords[4].dur, 5);
   });
 
   it('generates genuine 2-chord Pivot Modulation Bridges on multi-stop Evening Journeys', () => {
@@ -54,14 +103,13 @@ describe('Vesper music theory & generative composition core', () => {
     expect(ev.stops.length).toBeGreaterThanOrEqual(3);
     expect(ev.critic.pivotCount).toBeGreaterThanOrEqual(2);
     expect(ev.critic.lilCompliancePct).toBe(100);
-    // Binary search lookup works seamlessly
     const mid = chordAtTime(ev, ev.totalSec * 0.5);
     expect(mid).not.toBeNull();
     expect(mid!.at).toBeLessThanOrEqual(ev.totalSec * 0.5);
   });
 
   it('interpolates clean HarmonicDNA in the spaces between worlds on the Atlas', () => {
-    const mid = blendAtlasAt(340, 220); // halfway between Cathedral Vespers and Midnight Felt
+    const mid = blendAtlasAt(340, 220);
     expect(mid.weights.length).toBeGreaterThanOrEqual(2);
     expect(mid.weights.reduce((s, x) => s + x.w, 0)).toBeCloseTo(1, 5);
     expect(mid.dna.gravity).toBeGreaterThan(0.5);

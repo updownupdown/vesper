@@ -1,20 +1,22 @@
 import { useEffect, useRef } from 'react';
 import type { ComposedEvening, VoiceKey } from '../audio/core/model';
 import type { LoopRange } from '../audio/engine/player';
-import { playheadXOf, pxPerSecOf, renderLandscape } from '../visuals/landscape';
+import { createLandscapeState, playheadXOf, pxPerSecOf, renderLandscape } from '../visuals/landscape';
 
 export interface LandViewProps {
   evening: ComposedEvening;
   getTime: () => number;
   getVoiceLevels: () => Record<VoiceKey, number>;
   loopRange: LoopRange | null;
+  gravityBias: number;
   onSeek: (sec: number) => void;
 }
 
-export function LandView({ evening, getTime, getVoiceLevels, loopRange, onSeek }: LandViewProps) {
+export function LandView({ evening, getTime, getVoiceLevels, loopRange, gravityBias, onSeek }: LandViewProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
-  const liveRef = useRef({ evening, getTime, getVoiceLevels, loopRange });
-  liveRef.current = { evening, getTime, getVoiceLevels, loopRange };
+  const visualStateRef = useRef(createLandscapeState());
+  const liveRef = useRef({ evening, getTime, getVoiceLevels, loopRange, gravityBias });
+  liveRef.current = { evening, getTime, getVoiceLevels, loopRange, gravityBias };
 
   useEffect(() => {
     const el = canvasRef.current;
@@ -24,13 +26,15 @@ export function LandView({ evening, getTime, getVoiceLevels, loopRange, onSeek }
     const tick = (now: number) => {
       raf = requestAnimationFrame(tick);
       if (document.hidden) return;
-      const { evening: ev, getTime: gt, getVoiceLevels: gvl, loopRange: lr } = liveRef.current;
+      const { evening: ev, getTime: gt, getVoiceLevels: gvl, loopRange: lr, gravityBias: gb } = liveRef.current;
       renderLandscape(el, {
         evening: ev,
         curSec: gt(),
         liveClock: now / 1000,
         voiceLevels: gvl(),
         loopRange: lr,
+        gravityBias: gb,
+        state: visualStateRef.current,
       });
     };
 

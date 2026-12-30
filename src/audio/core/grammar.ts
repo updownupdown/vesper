@@ -288,7 +288,7 @@ export function sharedToneCount(a: GrammarChord, b: GrammarChord): number {
   return b.pcs.filter((p) => a.pcs.includes(p)).length;
 }
 
-/** Beam-search phrase composer jointly optimizing functional syntax, tension curve, voice-leading, and cadences. */
+/** Beam-search phrase composer jointly optimizing functional syntax, smooth tension curve, voice-leading, common-tone stasis, and cadences. */
 export function composePhraseChords(
   palette: GrammarChord[],
   sec: FormSection,
@@ -296,15 +296,24 @@ export function composePhraseChords(
   dna: HarmonicDNA,
   gravityScale: number,
   rnd: () => number,
+  thematicAnchor: GrammarChord | null = null,
 ): GrammarChord[] {
   const N = sec.chords;
-  const BEAM = 14;
+  const BEAM = 16;
+  const isAmbientDrift = gravityScale < 0.72 || dna.pedalBias > 0.7;
+
   const targets = Array.from({ length: N }, (_, k) => {
     const u = N > 1 ? k / (N - 1) : 0.5;
-    const raw = lerp(sec.t0, sec.t1, u);
-    if (k === N - 1 && (sec.cadence === 'plagal' || sec.cadence === 'authentic')) return Math.min(raw, 0.16);
-    if (k === N - 2 && (sec.cadence === 'authentic' || sec.cadence === 'deceptive')) return Math.max(raw, 0.72);
-    return clamp(raw * (0.65 + 0.55 * gravityScale), 0.05, 0.96);
+    // Smooth cosine easing inside each section eliminates harsh linear slopes
+    const smoothU = 0.5 - 0.5 * Math.cos(u * Math.PI);
+    const raw = lerp(sec.t0, sec.t1, smoothU);
+    if (k === N - 1 && (sec.cadence === 'plagal' || sec.cadence === 'authentic')) {
+      return Math.min(raw, lerp(0.24, 0.14, clamp(gravityScale / 1.3)));
+    }
+    if (k === N - 2 && (sec.cadence === 'authentic' || sec.cadence === 'deceptive')) {
+      return Math.max(raw, lerp(0.56, 0.76, clamp(gravityScale / 1.3)));
+    }
+    return clamp(raw * (0.72 + 0.36 * gravityScale), 0.05, 0.94);
   });
 
   let beams: Array<{ seq: GrammarChord[]; score: number }> = [{ seq: [], score: 0 }];
@@ -316,37 +325,63 @@ export function composePhraseChords(
       for (const cand of palette) {
         if (last && cand.root === last.root && cand.bass === last.bass && cand.quality === last.quality && N > 2) continue;
         let sc = 0;
-        if (last && last.tonic === cand.tonic) {
-          sc += (FUNC_MATRIX[last.fn]?.[cand.fn] ?? 0) * (0.6 + 0.72 * dna.gravity * gravityScale);
-        } else if (k === 0 && (sec.motifOp === 'hint' || sec.motifOp === 'state')) {
-          sc += cand.fn === 'T' ? 2.8 : cand.fn === 'PEDAL' ? 1.8 : -0.8;
+
+        // Thematic harmonic memory: A' and A'' echo the opening harmony of A for unmistakable human structure
+        if (k === 0 && thematicAnchor && (sec.motifOp === 'sequence' || sec.motifOp === 'callback')) {
+          if (cand.root === thematicAnchor.root && cand.quality === thematicAnchor.quality) sc += 1.6;
         }
-        sc -= 2.8 * Math.abs(cand.tension - targets[k]);
+
+        if (last && last.tonic === cand.tonic) {
+          sc += (FUNC_MATRIX[last.fn]?.[cand.fn] ?? 0) * (0.52 + 0.76 * dna.gravity * gravityScale);
+        } else if (k === 0 && (sec.motifOp === 'hint' || sec.motifOp === 'state')) {
+          sc += cand.fn === 'T' ? 3.0 : cand.fn === 'PEDAL' ? 2.1 : -0.8;
+        }
+
+        // Smooth tension tracking + penalty for sudden chord-to-chord tension cliffs
+        sc -= 2.85 * Math.abs(cand.tension - targets[k]);
+        if (last && Math.abs(cand.tension - last.tension) > 0.42 && k < N - 1) {
+          sc -= 1.1;
+        }
+
         if (last) {
           const vl = voiceLeadingDist(last, cand);
           const shared = sharedToneCount(last, cand);
-          sc -= vl * 0.48;
-          if (shared >= 1 && shared <= 2) sc += 0.65;
+          sc -= vl * (isAmbientDrift ? 0.72 : 0.52);
+          // Reward lush common-tone retention (especially in Low Orbit / Stillwater / low Gravity!)
+          if (shared >= 2) sc += isAmbientDrift ? 1.35 : 0.85;
+          else if (shared === 1) sc += 0.55;
+          else sc -= isAmbientDrift ? 1.1 : 0.35;
+
           const bStep = Math.min(mod(cand.bassPc - last.bassPc), mod(last.bassPc - cand.bassPc));
-          if (bStep >= 1 && bStep <= 2) sc += 0.55;
-          else if (bStep === 5 || bStep === 7) sc += 0.35;
+          if (bStep === 0 && isAmbientDrift) sc += 0.55;
+          else if (bStep >= 1 && bStep <= 2) sc += 0.62;
+          else if (bStep === 5 || bStep === 7) sc += 0.38;
         }
-        if (prev2 && prev2.root === cand.root && prev2.quality === cand.quality) sc -= 1.35;
+
+        // Prevent ping-ponging A -> B -> A inside a single 4-chord phrase
+        if (prev2 && prev2.root === cand.root && prev2.quality === cand.quality) sc -= 1.55;
+
+        // Low-gravity weightless mode favors open pedals/mediants over hard dominant tension
+        if (gravityScale < 0.65) {
+          if (cand.fn === 'D_STRONG') sc -= 1.6;
+          if (cand.fn === 'PEDAL' || cand.fn === 'T_EXT') sc += 0.65;
+        }
 
         // Explicit Cadential Grammar on final 2 chords
         if (k === N - 1) {
           if (sec.cadence === 'half') sc += cand.fn === 'D_MODAL' || cand.fn === 'D_STRONG' || (cand.fn === 'PD' && cand.root === 5) ? 3.2 : -1.2;
           else if (sec.cadence === 'deceptive') sc += cand.root === 8 && cand.quality === 'M' ? 4.2 : cand.isMediant ? 2.0 : -1.4;
-          else if (sec.cadence === 'plagal') sc += cand.fn === 'T' ? 3.6 : -2.0;
-          else if (sec.cadence === 'authentic') sc += cand.fn === 'T' ? 3.8 : -2.2;
-          else if (sec.cadence === 'open') sc += cand.fn === 'T' || cand.fn === 'PEDAL' ? 2.2 : 0;
+          else if (sec.cadence === 'plagal') sc += cand.fn === 'T' ? 3.8 : -2.0;
+          else if (sec.cadence === 'authentic') sc += cand.fn === 'T' ? 4.0 : -2.2;
+          else if (sec.cadence === 'open') sc += cand.fn === 'T' || cand.fn === 'PEDAL' ? 2.4 : 0;
         }
         if (k === N - 2) {
-          if (sec.cadence === 'plagal') sc += cand.fn === 'PD' && (cand.root === 5 || cand.root === 8 || cand.root === 2) ? 2.6 : 0;
-          else if (sec.cadence === 'authentic') sc += cand.fn === 'D_STRONG' || cand.fn === 'D_MODAL' ? 2.8 : 0;
+          if (sec.cadence === 'plagal') sc += cand.fn === 'PD' && (cand.root === 5 || cand.root === 8 || cand.root === 2) ? 2.8 : 0;
+          else if (sec.cadence === 'authentic') sc += cand.fn === 'D_STRONG' || cand.fn === 'D_MODAL' ? 2.9 : 0;
           else if (sec.cadence === 'deceptive') sc += cand.fn === 'D_STRONG' || cand.fn === 'D_MODAL' ? 2.6 : 0;
         }
-        sc += (rnd() - 0.5) * 0.7;
+
+        sc += (rnd() - 0.5) * 0.55;
         nextBeams.push({ seq: [...b.seq, cand], score: b.score + sc });
       }
     }
@@ -401,19 +436,29 @@ export function detectSuspension(
   const rootPc = mod(cur.tonic + cur.root);
   const ninthPc = mod(cur.tonic + cur.root + 2);
   if (prev.pcs.includes(fourthPc) && cur.pcs.includes(thirdPc)) {
-    return { kind: '4–3 Suspension', heldPc: fourthPc, resolvePc: thirdPc, resolveAt: 0.44 };
+    return { kind: '4–3 Suspension', heldPc: fourthPc, resolvePc: thirdPc, resolveAt: 0.46 };
   }
   if (prev.pcs.includes(ninthPc) && !cur.ext.includes(2)) {
-    return { kind: '9–8 Suspension', heldPc: ninthPc, resolvePc: rootPc, resolveAt: 0.42 };
+    return { kind: '9–8 Suspension', heldPc: ninthPc, resolvePc: rootPc, resolveAt: 0.44 };
   }
   return null;
 }
 
+const PERMS3: Array<[number, number, number]> = [
+  [0, 1, 2],
+  [0, 2, 1],
+  [1, 0, 2],
+  [1, 2, 0],
+  [2, 0, 1],
+  [2, 1, 0],
+];
+
 /**
- * Smooth 4-voice acoustic voicing obeying Lower-Interval Limits (LIL):
+ * Permutation-optimized 4-voice acoustic voicing obeying Lower-Interval Limits (LIL)
+ * and classical counterpoint (penalizing parallel 5ths/8ves with the bass and minimizing total leap):
  * - Bass stays in [36..48] (C2..C3)
- * - Tenor never drops below bass + 7 when bass < E2 (40), avoiding muddy low 3rds
- * - Tension controls inner-voice spread (open 10th when calm, warmer tight cluster at peaks)
+ * - Tenor never drops below bass + 7 (or bass + 12 when bass < E2), preventing muddy low 3rds
+ * - Tension shapes inner-voice spread (open 10th when calm, warmer close voicing at peaks)
  */
 export function voiceChord(
   c: GrammarChord,
@@ -430,26 +475,67 @@ export function voiceChord(
 
   const upperPcs = c.pcs.filter((p) => p !== c.bassPc);
   while (upperPcs.length < 3) upperPcs.push(c.bassPc);
+  const threePcs = upperPcs.slice(0, 3);
 
-  // Calm moments prefer open-10th spread; tense peaks pull inner voices closer for warmth
-  const defaultTargets = tension < 0.45 ? [53, 62, 69] : [55, 60, 66];
+  const defaultTargets = tension < 0.45 ? [53, 62, 69] : [55, 61, 67];
   const targets = prevVoicing ? [prevVoicing[1], prevVoicing[2], prevVoicing[3]] : defaultTargets;
+  const tenorFloor = bass < 40 ? bass + 12 : Math.max(50, bass + 7);
 
-  const upper: number[] = [];
-  const tenorFloor = bass < 40 ? bass + 12 : Math.max(50, bass + 7); // Strict Lower-Interval Limit!
+  let bestUpper: [number, number, number] = [53, 62, 69];
+  let bestCost = Infinity;
 
-  for (let i = 0; i < 3; i++) {
-    const pc = upperPcs[i % upperPcs.length];
-    let m = targets[i] + mod(pc - targets[i]);
-    if (m - targets[i] > 6) m -= 12;
-    const minM = i === 0 ? tenorFloor : 52;
-    while (m < minM) m += 12;
-    while (m > 76) m -= 12;
-    while (upper.some((u) => Math.abs(u - m) <= 1) && m + 12 <= 78) m += 12;
-    upper.push(m);
+  for (const perm of PERMS3) {
+    const u: number[] = [];
+    for (let i = 0; i < 3; i++) {
+      const pc = threePcs[perm[i]];
+      let m = targets[i] + mod(pc - targets[i]);
+      if (m - targets[i] > 6) m -= 12;
+      const minM = i === 0 ? tenorFloor : 52;
+      while (m < minM) m += 12;
+      while (m > 76) m -= 12;
+      while (u.some((x) => Math.abs(x - m) <= 1) && m + 12 <= 78) m += 12;
+      u.push(m);
+    }
+    u.sort((a, b) => a - b);
+    if (u[0] < tenorFloor) continue;
+
+    let cost = 0;
+    for (let i = 0; i < 3; i++) {
+      cost += Math.abs(u[i] - targets[i]);
+      // Gently pull back toward comfortable center register if voices drift too high/low
+      cost += Math.abs(u[i] - defaultTargets[i]) * 0.14;
+    }
+
+    // Counterpoint: penalize parallel fifths & octaves against the bass
+    if (prevVoicing) {
+      const bassMove = bass - prevVoicing[0];
+      if (bassMove !== 0) {
+        for (let i = 0; i < 3; i++) {
+          const vMove = u[i] - prevVoicing[i + 1];
+          if (Math.sign(vMove) === Math.sign(bassMove)) {
+            const prevInt = mod(prevVoicing[i + 1] - prevVoicing[0]);
+            const curInt = mod(u[i] - bass);
+            if ((prevInt === 7 && curInt === 7) || (prevInt === 0 && curInt === 0)) {
+              cost += 5.5;
+            }
+          }
+        }
+        // Reward contrary motion in outer soprano voice!
+        const sopMove = u[2] - prevVoicing[3];
+        if (Math.sign(sopMove) === -Math.sign(bassMove)) cost -= 1.2;
+      }
+    }
+
+    // Reward open-10th clarity when calm
+    if (tension < 0.45 && u[1] - bass >= 14 && u[1] - bass <= 17) cost -= 0.8;
+
+    if (cost < bestCost) {
+      bestCost = cost;
+      bestUpper = [u[0], u[1], u[2]];
+    }
   }
-  upper.sort((a, b) => a - b);
-  return [bass, upper[0], upper[1], upper[2]];
+
+  return [bass, bestUpper[0], bestUpper[1], bestUpper[2]];
 }
 
 export function explainChordEvent(

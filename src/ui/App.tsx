@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ChevronUp,
   Compass,
   Heart,
   Mountain,
@@ -8,11 +9,12 @@ import {
   Repeat,
   Shuffle,
   SlidersHorizontal,
+  Sparkles,
   Volume2,
   VolumeX,
 } from 'lucide-react';
-import { chordAtTime, composeEvening, stopAtTime } from '../audio/core/composer';
-import { keyLabel, type ComposedChord, type ModeKey, type VoiceKey } from '../audio/core/model';
+import { chordAtTime, composeEvening, morphEveningFrom, stopAtTime, type ComposeOptions } from '../audio/core/composer';
+import { keyLabel, type ComposedChord, type ComposedEvening, type ModeKey, type VoiceKey } from '../audio/core/model';
 import type { MidiDeviceInfo } from '../audio/engine/midi';
 import { VesperPlayer, type LoopRange } from '../audio/engine/player';
 import type { BankStatus } from '../audio/engine/samples';
@@ -27,6 +29,7 @@ import {
   type LovedMoment,
   type SavedState,
 } from '../state/storage';
+import { sampleSmoothArc } from '../visuals/landscape';
 import { AtlasView } from './AtlasView';
 import { LandView } from './LandView';
 import { TuneDrawer } from './TuneDrawer';
@@ -37,12 +40,135 @@ function fmtClock(sec: number): string {
   return `${m}:${String(s % 60).padStart(2, '0')}`;
 }
 
+interface GravityPreset {
+  id: string;
+  label: string;
+  gravity: number;
+  suspension: number;
+  chromatic: number;
+  pace: number;
+  desc: string;
+}
+
+const GRAVITY_PRESETS: GravityPreset[] = [
+  {
+    id: 'weightless',
+    label: 'Weightless',
+    gravity: 0.14,
+    suspension: 0.72,
+    chromatic: 0.34,
+    pace: 1.22,
+    desc: 'Floating modal stasis, long held pedals & unhurried harmonic clouds.',
+  },
+  {
+    id: 'drifting',
+    label: 'Drifting',
+    gravity: 0.42,
+    suspension: 0.60,
+    chromatic: 0.44,
+    pace: 1.06,
+    desc: 'Gentle nocturnal wander, lush 9ths & soft plagal sighs.',
+  },
+  {
+    id: 'yearning',
+    label: 'Yearning',
+    gravity: 0.68,
+    suspension: 0.74,
+    chromatic: 0.56,
+    pace: 1.0,
+    desc: 'Neo-classical ache with 4–3 suspensions, deceptive turns & rich voice-leading.',
+  },
+  {
+    id: 'rooted',
+    label: 'Rooted',
+    gravity: 0.92,
+    suspension: 0.58,
+    chromatic: 0.72,
+    pace: 0.94,
+    desc: 'Strong tonal gravity, clear authentic cadences & dramatic chromatic mediants.',
+  },
+];
+
+function gravityDescriptor(g: number): GravityPreset {
+  if (g < 0.28) return GRAVITY_PRESETS[0];
+  if (g < 0.55) return GRAVITY_PRESETS[1];
+  if (g < 0.80) return GRAVITY_PRESETS[2];
+  return GRAVITY_PRESETS[3];
+}
+
+/** Compact SVG 3-Curve Emotional Arc for the Mobile Theory Card (matching land_view_upgrade_mobile!). */
+function MobileArcGraph({
+  evening,
+  stopIndex,
+  curSec,
+}: {
+  evening: ComposedEvening;
+  stopIndex: number;
+  curSec: number;
+}) {
+  const stop = evening.stops[stopIndex] ?? evening.stops[0];
+  const span = Math.max(1, stop.endSec - stop.startSec);
+  const w = 260;
+  const h = 44;
+
+  const { dPath, tPath, iPath } = useMemo(() => {
+    const N = 40;
+    const mk = (fn: (c: ComposedChord) => number) => {
+      let d = '';
+      for (let i = 0; i <= N; i++) {
+        const u = i / N;
+        const t = stop.startSec + u * span;
+        const v = sampleSmoothArc(evening, t, fn);
+        const x = (u * w).toFixed(1);
+        const y = (h - 4 - v * (h - 8)).toFixed(1);
+        d += i === 0 ? `M ${x} ${y}` : ` L ${x} ${y}`;
+      }
+      return d;
+    };
+    return {
+      dPath: mk((c) => c.density),
+      tPath: mk((c) => c.tension),
+      iPath: mk((c) => c.intimacy),
+    };
+  }, [evening, stop.startSec, span]);
+
+  const nowFrac = Math.max(0, Math.min(1, (curSec - stop.startSec) / span));
+
+  return (
+    <div className="mobile-arc-box" aria-hidden="true">
+      <div className="mobile-arc-legend">
+        <span style={{ color: 'var(--gold)' }}>Density</span>
+        <span style={{ color: 'var(--cyan)' }}>Tension</span>
+        <span style={{ color: 'var(--lavender)' }}>Intimacy</span>
+      </div>
+      <svg className="mobile-arc-svg" viewBox={`0 0 ${w} ${h}`} preserveAspectRatio="none">
+        <path d={dPath} fill="none" stroke="rgba(230,198,135,0.85)" strokeWidth="1.6" />
+        <path d={tPath} fill="none" stroke="rgba(127,200,214,0.9)" strokeWidth="1.6" />
+        <path d={iPath} fill="none" stroke="rgba(196,155,212,0.78)" strokeWidth="1.5" />
+        <line
+          x1={(nowFrac * w).toFixed(1)}
+          y1={0}
+          x2={(nowFrac * w).toFixed(1)}
+          y2={h}
+          stroke="rgba(255,250,240,0.65)"
+          strokeWidth="1.2"
+          strokeDasharray="2 3"
+        />
+      </svg>
+    </div>
+  );
+}
+
 export function App() {
   const [state, setState] = useState<SavedState>(() => loadInitialState());
   const [voiceOverrides, setVoiceOverrides] = useState<Partial<Record<VoiceKey, number>>>({});
   const [sleepCoda, setSleepCoda] = useState(false);
-  const [view, setView] = useState<'land' | 'atlas'>('land');
+  const [mobileView, setMobileView] = useState<'land' | 'atlas'>('land');
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [gravityOpen, setGravityOpen] = useState(false);
+  const [isDesktop, setIsDesktop] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth >= 1024 : true,
+  );
 
   const [isPlaying, setIsPlaying] = useState(false);
   const [volume, setVolume] = useState(0.78);
@@ -62,6 +188,14 @@ export function App() {
   }
   const player = playerRef.current;
 
+  useEffect(() => {
+    const mq = window.matchMedia('(min-width: 1024px)');
+    const sync = () => setIsDesktop(mq.matches);
+    sync();
+    mq.addEventListener('change', sync);
+    return () => mq.removeEventListener('change', sync);
+  }, []);
+
   const showToast = useCallback((msg: string) => {
     setToast(msg);
     window.setTimeout(() => setToast((cur) => (cur === msg ? null : cur)), 2600);
@@ -69,30 +203,38 @@ export function App() {
 
   const tasteBias = useMemo(() => computeTasteBias(moments), [moments]);
 
-  // Deterministically compose the complete Evening Journey whenever core state changes
-  const evening = useMemo(
-    () =>
-      composeEvening({
-        homeX: state.homeX,
-        homeY: state.homeY,
-        wanderRadius: state.wanderRadius,
-        seed: state.seed,
-        gravityBias: state.gravityBias,
-        modeOverride: state.modeOverride,
-        voiceOverrides,
-        paceScale: state.paceScale,
-        sleepCoda,
-        tasteBias,
-      }),
-    [state, voiceOverrides, sleepCoda, tasteBias],
+  const buildOpts = useCallback(
+    (s: SavedState, vo: Partial<Record<VoiceKey, number>>, sc: boolean): ComposeOptions => ({
+      homeX: s.homeX,
+      homeY: s.homeY,
+      wanderRadius: s.wanderRadius,
+      seed: s.seed,
+      gravityBias: s.gravityBias,
+      suspensionBias: s.suspensionBias,
+      chromaticBias: s.chromaticBias,
+      modeOverride: s.modeOverride,
+      voiceOverrides: vo,
+      paceScale: s.paceScale,
+      sleepCoda: sc,
+      tasteBias,
+    }),
+    [tasteBias],
   );
 
-  // Sync composed evening into the Web Audio lookahead player & localStorage
-  useEffect(() => {
-    persistState(state);
-  }, [state]);
+  // Separate Evening state so Structural edits compose fresh, while Gravity / Pace / Voice edits MORPH SEAMLESSLY!
+  const [evening, setEvening] = useState<ComposedEvening>(() =>
+    composeEvening(buildOpts(state, voiceOverrides, sleepCoda)),
+  );
+  const eveningRef = useRef(evening);
+  eveningRef.current = evening;
 
+  // Structural fingerprint: Atlas Home, Wander Radius, Seed, Mode, Sleep Coda
+  const structuralKey = `${state.homeX}:${state.homeY}:${state.wanderRadius.toFixed(2)}:${state.seed}:${state.modeOverride}:${sleepCoda ? 1 : 0}`;
+  const prevStructuralRef = useRef(structuralKey);
+
+  // Sync initial evening into player once
   useEffect(() => {
+    player.setEvening(eveningRef.current, 0);
     player.setBankListener(setBankStatus);
     player.onEnded = () => {
       setIsPlaying(false);
@@ -104,17 +246,43 @@ export function App() {
     };
   }, [player, showToast]);
 
+  // Persist user settings
   useEffect(() => {
-    player.setEvening(evening, 0);
-    setCurSec(0);
-    setLoopRange(null);
-  }, [evening, player]);
+    persistState(state);
+  }, [state]);
+
+  // React to state / voice / sleepCoda changes: structural -> full reset; sculpting -> SEAMLESS MORPH!
+  useEffect(() => {
+    const opts = buildOpts(state, voiceOverrides, sleepCoda);
+    if (structuralKey !== prevStructuralRef.current) {
+      prevStructuralRef.current = structuralKey;
+      const fresh = composeEvening(opts);
+      setEvening(fresh);
+      setCurSec(0);
+      setLoopRange(null);
+      player.setEvening(fresh, 0);
+    } else {
+      // Seamless live morph: NEVER interrupts playback or resets the landscape!
+      const liveTime = player.getCurrentTime();
+      const morphed = morphEveningFrom(eveningRef.current, liveTime, opts);
+      setEvening(morphed);
+      player.updateEveningSeamless(morphed);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    structuralKey,
+    state.gravityBias,
+    state.suspensionBias,
+    state.chromaticBias,
+    state.paceScale,
+    voiceOverrides,
+    tasteBias,
+  ]);
 
   useEffect(() => {
     player.setVolume(volume, muted);
   }, [volume, muted, player]);
 
-  // Gentle 4 Hz UI readout clock (canvas runs smoothly at 60fps via rAF)
   useEffect(() => {
     if (!isPlaying) return;
     const id = window.setInterval(() => {
@@ -140,6 +308,10 @@ export function App() {
         e.preventDefault();
         void togglePlay();
       }
+      if (e.code === 'Escape') {
+        setGravityOpen(false);
+        setDrawerOpen(false);
+      }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
@@ -155,18 +327,18 @@ export function App() {
 
   const activeChord = useMemo(() => chordAtTime(evening, curSec), [evening, curSec]);
   const activeStop = useMemo(() => stopAtTime(evening, curSec), [evening, curSec]);
-
   const activeSections = useMemo(
     () => evening.sections.filter((s) => s.stopIndex === activeStop.index),
     [evening.sections, activeStop.index],
   );
 
+  // Non-interrupting Study Loop toggle: morphs loop veil onto landscape without jumping or cutting audio!
   const handleToggleLoopChord = useCallback(
-    (c: ComposedChord) => {
-      if (loopRange && Math.abs(loopRange.startSec - c.at) < 0.2) {
+    (c: ComposedChord, forceRelease = false) => {
+      if (loopRange && (forceRelease || (c.at >= loopRange.startSec - 0.2 && c.at <= loopRange.endSec + 0.2))) {
         setLoopRange(null);
         player.setLoopRange(null);
-        showToast('Returned to full evening');
+        showToast('Released loop — continuing evening');
         return;
       }
       const prev = evening.chords[Math.max(0, c.index - 1)];
@@ -178,8 +350,7 @@ export function App() {
       };
       setLoopRange(range);
       player.setLoopRange(range);
-      setCurSec(range.startSec);
-      showToast(`Looping transition: ${range.label}`);
+      showToast(`Looping smoothly: ${range.label}`);
     },
     [evening.chords, loopRange, player, showToast],
   );
@@ -245,148 +416,238 @@ export function App() {
     }
   }, [midiEnabled, player, showToast]);
 
-  const gravityWord = state.gravityBias < 0.34 ? 'Still' : state.gravityBias < 0.72 ? 'Drifting' : 'Yearning';
+  const applyGravityPreset = useCallback((p: GravityPreset) => {
+    setState((s) => ({
+      ...s,
+      gravityBias: p.gravity,
+      suspensionBias: p.suspension,
+      chromaticBias: p.chromatic,
+      paceScale: p.pace,
+    }));
+  }, []);
+
+  const gravDesc = gravityDescriptor(state.gravityBias);
+  const showLand = isDesktop || mobileView === 'land';
+  const showAtlasFull = !isDesktop && mobileView === 'atlas';
 
   return (
     <div className="app-shell">
-      {/* Main Full-Bleed Stage: Nocturnal Landscape OR Topographic Harmonic Atlas */}
-      <main className="stage-wrap">
-        {/* Top Floating Minimal Header */}
-        <header className="top-bar">
-          <div className="brand-pill">
-            <span className="brand-name">vesper</span>
-            <span className="brand-meta">
-              {activeStop.title} · {activeChord ? keyLabel(activeChord.tonic, activeChord.modeKey) : ''}
+      {/* Main Workspace: Split Desktop (Atlas Sidebar Left + Land Right) | Tabbed Mobile */}
+      <div className="workspace-split">
+        {/* Desktop Persistent Left Sidebar: Topographic Harmonic Atlas */}
+        {isDesktop && (
+          <aside className="atlas-sidebar" aria-label="Topographic Harmonic Atlas sidebar">
+            <div className="sidebar-header">
+              <div className="sidebar-brand">
+                <span className="brand-name">vesper</span>
+                <span className="sidebar-kicker">Harmonic Atlas</span>
+              </div>
+              <span className="mono" style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+                #{state.seed}
+              </span>
+            </div>
+            <AtlasView
+              evening={evening}
+              homeX={state.homeX}
+              homeY={state.homeY}
+              wanderRadius={state.wanderRadius}
+              activeStopIdx={activeStop.index}
+              isPlaying={isPlaying}
+              layout="sidebar"
+              onSelectHome={(x, y) => {
+                setSleepCoda(false);
+                setVoiceOverrides({});
+                setState((s) => ({ ...s, homeX: x, homeY: y }));
+              }}
+              onWanderChange={(r) => {
+                setSleepCoda(false);
+                setState((s) => ({ ...s, wanderRadius: r }));
+              }}
+            />
+          </aside>
+        )}
+
+        {/* Right Primary Stage (Desktop Land, OR Mobile Land/Atlas) */}
+        <main className="stage-wrap">
+          <header className="top-bar">
+            <div className="brand-pill">
+              {!isDesktop && <span className="brand-name">vesper</span>}
+              <span className={isDesktop ? 'brand-name' : 'brand-meta'} style={isDesktop ? { fontSize: 13.5, fontWeight: 500 } : undefined}>
+                {activeStop.title}
+              </span>
+              <span className="brand-meta mono" style={{ color: 'var(--gold)' }}>
+                {activeChord ? keyLabel(activeChord.tonic, activeChord.modeKey) : ''}
+              </span>
+            </div>
+
+            <div className="top-actions">
+              {!isDesktop && (
+                <div className="view-tabs" role="tablist" aria-label="Workspace view">
+                  <button
+                    role="tab"
+                    aria-selected={mobileView === 'land'}
+                    className={`view-tab ${mobileView === 'land' ? 'active' : ''}`}
+                    onClick={() => setMobileView('land')}
+                  >
+                    <Mountain size={14} /> Land
+                  </button>
+                  <button
+                    role="tab"
+                    aria-selected={mobileView === 'atlas'}
+                    className={`view-tab ${mobileView === 'atlas' ? 'active' : ''}`}
+                    onClick={() => setMobileView('atlas')}
+                  >
+                    <Compass size={14} /> Atlas
+                  </button>
+                </div>
+              )}
+
+              <button
+                className="icon-pill"
+                onClick={() => {
+                  setSleepCoda(false);
+                  setState((s) => ({ ...s, seed: 1000 + Math.floor(Math.random() * 8999) }));
+                  showToast('Composed a fresh original evening');
+                }}
+                title="Compose a new seed from scratch"
+                aria-label="Compose new seed"
+              >
+                <Shuffle size={14} />
+                <span className="brand-meta">New</span>
+              </button>
+
+              <button
+                className={`icon-pill ${drawerOpen ? 'active' : ''}`}
+                onClick={() => setDrawerOpen(true)}
+                aria-label="Open Studio & Theory drawer"
+              >
+                <SlidersHorizontal size={14} />
+                <span>Studio</span>
+              </button>
+            </div>
+          </header>
+
+          {showLand && (
+            <div className="land-stage-col">
+              <div className="land-canvas-slot">
+                <LandView
+                  evening={evening}
+                  getTime={() => player.getCurrentTime()}
+                  getVoiceLevels={() => player.getVoiceLevels()}
+                  loopRange={loopRange}
+                  gravityBias={state.gravityBias}
+                  onSeek={handleSeek}
+                />
+              </div>
+
+              {/* Floating Theory Companion Card (Desktop overlaid bottom-center; Mobile docked with 3-Curve Arc!) */}
+              {activeChord && (
+                <section className="whisper-wrap" aria-label="Active harmonic theory narrative">
+                  <div className="whisper-card">
+                    <div className="whisper-main">
+                      <div className="whisper-top">
+                        <span className="chord-sym">{activeChord.symbol}</span>
+                        <span className="chord-roman mono">{activeChord.roman}</span>
+                        <span
+                          className={`chord-badge ${
+                            activeChord.isPivot ? 'pivot' : activeChord.suspension ? 'sus' : ''
+                          }`}
+                        >
+                          {activeChord.tag}
+                        </span>
+                        <button
+                          className={`choice-pill ${loopRange ? 'active' : ''}`}
+                          onClick={() => handleToggleLoopChord(activeChord, true)}
+                          title="Smoothly loop this harmonic transition without interrupting audio"
+                          style={{ padding: '2px 9px', display: 'inline-flex', alignItems: 'center', gap: 4 }}
+                        >
+                          <Repeat size={11} />
+                          {loopRange ? 'Looping' : 'Study'}
+                        </button>
+                      </div>
+                      <p className="whisper-why">{activeChord.why}</p>
+                    </div>
+
+                    {!isDesktop && (
+                      <MobileArcGraph evening={evening} stopIndex={activeStop.index} curSec={curSec} />
+                    )}
+
+                    {/* Clickable Macro-Form Stepper */}
+                    <div className="form-track" aria-label="Musical form sections">
+                      {activeSections.map((sec) => {
+                        const isNow = activeChord.sectionKey === sec.key;
+                        return (
+                          <button
+                            key={sec.key}
+                            className={`form-dot-btn ${isNow ? 'active' : ''}`}
+                            onClick={() => handleSeek(sec.start + 0.02)}
+                          >
+                            <span className="form-dot" />
+                            <span>{sec.label}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </section>
+              )}
+            </div>
+          )}
+
+          {showAtlasFull && (
+            <AtlasView
+              evening={evening}
+              homeX={state.homeX}
+              homeY={state.homeY}
+              wanderRadius={state.wanderRadius}
+              activeStopIdx={activeStop.index}
+              isPlaying={isPlaying}
+              layout="full"
+              onSelectHome={(x, y) => {
+                setSleepCoda(false);
+                setVoiceOverrides({});
+                setState((s) => ({ ...s, homeX: x, homeY: y }));
+              }}
+              onWanderChange={(r) => {
+                setSleepCoda(false);
+                setState((s) => ({ ...s, wanderRadius: r }));
+              }}
+            />
+          )}
+        </main>
+      </div>
+
+      {/* Expanded Harmonic Gravity Sculptor Popover (Morphs Live Without Interrupting Audio!) */}
+      {gravityOpen && (
+        <div className="gravity-popover" role="dialog" aria-label="Harmonic Gravity sculptor">
+          <div className="gravity-pop-head">
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontWeight: 600, fontSize: 13.5 }}>
+              <Sparkles size={14} style={{ color: 'var(--gold)' }} />
+              Harmonic Gravity
+            </span>
+            <span className="mono" style={{ fontSize: 12, color: 'var(--gold)' }}>
+              {gravDesc.label} · {Math.round(state.gravityBias * 100)}%
             </span>
           </div>
+          <p className="gravity-pop-desc">{gravDesc.desc} Changes morph seamlessly without resetting playback.</p>
 
-          <div className="top-actions">
-            <div className="view-tabs" role="tablist" aria-label="Workspace view">
-              <button
-                role="tab"
-                aria-selected={view === 'land'}
-                className={`view-tab ${view === 'land' ? 'active' : ''}`}
-                onClick={() => setView('land')}
-              >
-                <Mountain size={14} /> Land
-              </button>
-              <button
-                role="tab"
-                aria-selected={view === 'atlas'}
-                className={`view-tab ${view === 'atlas' ? 'active' : ''}`}
-                onClick={() => setView('atlas')}
-              >
-                <Compass size={14} /> Atlas
-              </button>
-            </div>
-
-            <button
-              className="icon-pill"
-              onClick={() => {
-                setSleepCoda(false);
-                setState((s) => ({ ...s, seed: 1000 + Math.floor(Math.random() * 8999) }));
-                showToast('Composed a fresh original evening');
-              }}
-              title="Compose a new seed from scratch"
-              aria-label="Compose new seed"
-            >
-              <Shuffle size={14} />
-              <span className="brand-meta">New</span>
-            </button>
-
-            <button
-              className={`icon-pill ${drawerOpen ? 'active' : ''}`}
-              onClick={() => setDrawerOpen(true)}
-              aria-label="Open Studio & Theory drawer"
-            >
-              <SlidersHorizontal size={14} />
-              <span>Studio</span>
-            </button>
-          </div>
-        </header>
-
-        {view === 'land' ? (
-          <LandView
-            evening={evening}
-            getTime={() => player.getCurrentTime()}
-            getVoiceLevels={() => player.getVoiceLevels()}
-            loopRange={loopRange}
-            onSeek={handleSeek}
-          />
-        ) : (
-          <AtlasView
-            evening={evening}
-            homeX={state.homeX}
-            homeY={state.homeY}
-            wanderRadius={state.wanderRadius}
-            activeStopIdx={activeStop.index}
-            isPlaying={isPlaying}
-            onSelectHome={(x, y) => {
-              setSleepCoda(false);
-              setVoiceOverrides({});
-              setState((s) => ({ ...s, homeX: x, homeY: y }));
-            }}
-            onWanderChange={(r) => {
-              setSleepCoda(false);
-              setState((s) => ({ ...s, wanderRadius: r }));
-            }}
-          />
-        )}
-      </main>
-
-      {/* Whisper-Quiet Chord & Theory Narrative Card (Shown on Land View) */}
-      {view === 'land' && activeChord && (
-        <section className="whisper-wrap" aria-label="Active harmonic theory narrative">
-          <div className="whisper-card">
-            <div className="whisper-main">
-              <div className="whisper-top">
-                <span className="chord-sym">{activeChord.symbol}</span>
-                <span className="chord-roman mono">{activeChord.roman}</span>
-                <span
-                  className={`chord-badge ${
-                    activeChord.isPivot ? 'pivot' : activeChord.suspension ? 'sus' : ''
-                  }`}
-                >
-                  {activeChord.tag}
-                </span>
+          <div className="gravity-presets">
+            {GRAVITY_PRESETS.map((p) => {
+              const active = gravDesc.id === p.id;
+              return (
                 <button
-                  className={`choice-pill ${loopRange ? 'active' : ''}`}
-                  onClick={() => handleToggleLoopChord(activeChord)}
-                  title="Loop this 2-chord harmonic transition"
-                  style={{ padding: '2px 8px', display: 'inline-flex', alignItems: 'center', gap: 4 }}
+                  key={p.id}
+                  className={`choice-pill ${active ? 'active' : ''}`}
+                  onClick={() => applyGravityPreset(p)}
                 >
-                  <Repeat size={11} />
-                  {loopRange ? 'Looping' : 'Study'}
+                  {p.label}
                 </button>
-              </div>
-              <p className="whisper-why">{activeChord.why}</p>
-            </div>
-
-            {/* Clickable Macro-Form Stepper */}
-            <div className="form-track" aria-label="Musical form sections">
-              {activeSections.map((sec) => {
-                const isNow = activeChord.sectionKey === sec.key;
-                return (
-                  <button
-                    key={sec.key}
-                    className={`form-dot-btn ${isNow ? 'active' : ''}`}
-                    onClick={() => handleSeek(sec.start + 0.02)}
-                  >
-                    <span className="form-dot" />
-                    <span>{sec.label}</span>
-                  </button>
-                );
-              })}
-            </div>
+              );
+            })}
           </div>
-        </section>
-      )}
 
-      {/* Calm Bottom Transport Dock */}
-      <footer className="transport-dock">
-        <div className="dock-left">
-          <div className="gravity-group" title="Harmonic Gravity: Still (drone) ↔ Drifting ↔ Yearning (chromatic)">
-            <span className="gravity-label-text">Gravity</span>
+          <div className="gravity-slider-row">
+            <span>Tonal Pull</span>
             <input
               type="range"
               min={0}
@@ -394,13 +655,88 @@ export function App() {
               value={Math.round(state.gravityBias * 100)}
               onChange={(e) => setState((s) => ({ ...s, gravityBias: Number(e.target.value) / 100 }))}
               className="vesper-slider"
-              style={{ width: 78 }}
-              aria-label="Harmonic gravity"
+              aria-label="Harmonic tonal pull"
             />
-            <span className="mono gravity-word" style={{ color: 'var(--text)', minWidth: 50 }}>
-              {gravityWord}
-            </span>
+            <span className="mono">{Math.round(state.gravityBias * 100)}%</span>
           </div>
+
+          <div className="gravity-slider-row">
+            <span style={{ color: 'var(--cyan)' }}>Suspensions</span>
+            <input
+              type="range"
+              min={0}
+              max={100}
+              value={Math.round(state.suspensionBias * 100)}
+              onChange={(e) => setState((s) => ({ ...s, suspensionBias: Number(e.target.value) / 100 }))}
+              className="vesper-slider"
+              aria-label="Suspension ache amount"
+            />
+            <span className="mono">{Math.round(state.suspensionBias * 100)}%</span>
+          </div>
+
+          <div className="gravity-slider-row">
+            <span style={{ color: 'var(--lavender)' }}>Chromatic</span>
+            <input
+              type="range"
+              min={0}
+              max={100}
+              value={Math.round(state.chromaticBias * 100)}
+              onChange={(e) => setState((s) => ({ ...s, chromaticBias: Number(e.target.value) / 100 }))}
+              className="vesper-slider"
+              aria-label="Chromatic mediant color"
+            />
+            <span className="mono">{Math.round(state.chromaticBias * 100)}%</span>
+          </div>
+
+          <div className="gravity-breath-row">
+            <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>Harmonic Breath</span>
+            <div style={{ display: 'flex', gap: 6 }}>
+              {[
+                { label: 'Glacial', val: 1.3 },
+                { label: 'Unhurried', val: 1.0 },
+                { label: 'Flowing', val: 0.78 },
+              ].map((b) => (
+                <button
+                  key={b.label}
+                  className={`choice-pill ${Math.abs(state.paceScale - b.val) < 0.08 ? 'active' : ''}`}
+                  onClick={() => setState((s) => ({ ...s, paceScale: b.val }))}
+                  style={{ padding: '4px 9px' }}
+                >
+                  {b.label}
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Calm Bottom Transport Dock */}
+      <footer className="transport-dock">
+        <div className="dock-left">
+          <button
+            className={`gravity-trigger ${gravityOpen ? 'active' : ''}`}
+            onClick={() => setGravityOpen((o) => !o)}
+            aria-expanded={gravityOpen}
+            title="Expand Harmonic Gravity sculptor (morphs smoothly in place)"
+          >
+            <Sparkles size={13} style={{ color: 'var(--gold)' }} />
+            <span className="gravity-trigger-title">Harmonic Gravity</span>
+            <span className="mono gravity-word">{gravDesc.label}</span>
+            <ChevronUp size={13} style={{ transform: gravityOpen ? 'rotate(180deg)' : 'none', transition: 'transform 0.18s' }} />
+          </button>
+
+          {isDesktop && (
+            <input
+              type="range"
+              min={0}
+              max={100}
+              value={Math.round(state.gravityBias * 100)}
+              onChange={(e) => setState((s) => ({ ...s, gravityBias: Number(e.target.value) / 100 }))}
+              className="vesper-slider"
+              style={{ width: 92 }}
+              aria-label="Quick harmonic gravity"
+            />
+          )}
         </div>
 
         <div className="dock-center">
@@ -422,7 +758,8 @@ export function App() {
           </button>
 
           <span className="mono dock-clock" style={{ fontSize: 12, color: 'var(--text-muted)' }}>
-            {fmtClock(curSec)}<span className="dock-total"> / {fmtClock(evening.totalSec)}</span>
+            {fmtClock(curSec)}
+            <span className="dock-total"> / {fmtClock(evening.totalSec)}</span>
           </span>
         </div>
 
@@ -445,7 +782,7 @@ export function App() {
               if (v > 0 && muted) setMuted(false);
             }}
             className="vesper-slider vol-slider-desktop"
-            style={{ width: 88 }}
+            style={{ width: 96 }}
             aria-label="Master volume"
           />
         </div>

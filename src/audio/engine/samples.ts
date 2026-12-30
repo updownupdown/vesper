@@ -45,19 +45,27 @@ export const VOICE_ZONES: Partial<Record<VoiceKey, SampleZone[]>> = {
     { file: 'cello_c2.mp3', midi: 36, loop: true },
     { file: 'cello_g2.mp3', midi: 43, loop: true },
     { file: 'cello_d3.mp3', midi: 50, loop: true },
-    { file: 'viola_g3.mp3', midi: 55, loop: true },
-    { file: 'viola_d4.mp3', midi: 62, loop: true },
-    { file: 'violin_a4.mp3', midi: 69, loop: true },
+    { file: 'violin_g3.mp3', midi: 55, loop: true },
+    { file: 'cello_a3.mp3', midi: 57, loop: true },
+    { file: 'violin_d4.mp3', midi: 62, loop: true },
+    { file: 'cello_e4.mp3', midi: 64, loop: true },
+    { file: 'viola_a4.mp3', midi: 69, loop: true },
+    { file: 'cello_b4.mp3', midi: 71, loop: true },
     { file: 'violin_e5.mp3', midi: 76, loop: true },
     { file: 'violin_b5.mp3', midi: 83, loop: true },
+    { file: 'violin_d6.mp3', midi: 86, loop: true },
   ],
   harmonium: [
     { file: 'harm_c2.mp3', midi: 36, loop: true },
+    { file: 'harm_fs2.mp3', midi: 42, loop: true },
     { file: 'harm_c3.mp3', midi: 48, loop: true },
     { file: 'harm_fs3.mp3', midi: 54, loop: true },
     { file: 'harm_c4.mp3', midi: 60, loop: true },
     { file: 'reed_e3.mp3', midi: 64, loop: true },
+    { file: 'harm_fs4.mp3', midi: 66, loop: true },
     { file: 'harm_c5.mp3', midi: 72, loop: true },
+    { file: 'reed_g4.mp3', midi: 79, loop: true },
+    { file: 'reed_c5.mp3', midi: 84, loop: true },
   ],
   pipeOrgan: [
     { file: 'organ_p1.mp3', midi: 36, loop: true },
@@ -72,6 +80,7 @@ export const VOICE_ZONES: Partial<Record<VoiceKey, SampleZone[]>> = {
     { file: 'clar_as3.mp3', midi: 58, loop: true },
     { file: 'clar_f4.mp3', midi: 65, loop: true },
     { file: 'clar_d5.mp3', midi: 74, loop: true },
+    { file: 'clar_as5.mp3', midi: 82, loop: true },
   ],
   steelpan: [
     // Warm marimba lower extension eliminates dull -8 semitone pitch-down below C4!
@@ -88,17 +97,24 @@ export const VOICE_ZONES: Partial<Record<VoiceKey, SampleZone[]>> = {
   glass: [
     { file: 'bvibe_a3.mp3', midi: 57, loop: true },
     { file: 'bvibe_e4.mp3', midi: 64, loop: true },
+    { file: 'bvibe_g4.mp3', midi: 67, loop: true },
     { file: 'bvibe_d5.mp3', midi: 74, loop: true },
+    { file: 'glass_ds5.mp3', midi: 75, loop: true },
     { file: 'glass_fs5.mp3', midi: 78, loop: true },
+    { file: 'bvibe_a5.mp3', midi: 81, loop: true },
+    { file: 'glass_as5.mp3', midi: 82, loop: true },
     { file: 'glass_d6.mp3', midi: 86, loop: true },
   ],
   wood: [
     { file: 'marimba_c2.mp3', midi: 48 },
     { file: 'marimba_g2.mp3', midi: 55 },
     { file: 'marimba_f3.mp3', midi: 65 },
-    { file: 'xylo_c4.mp3', midi: 72 },
-    { file: 'xylo_g4.mp3', midi: 79 },
+    { file: 'xylo_g3.mp3', midi: 67 },
+    { file: 'marimba_c4.mp3', midi: 72 },
+    { file: 'marimba_g4.mp3', midi: 79 },
+    { file: 'marimba_b4.mp3', midi: 83 },
     { file: 'xylo_c5.mp3', midi: 84 },
+    { file: 'xylo_g5.mp3', midi: 91 },
   ],
 };
 
@@ -234,7 +250,7 @@ export class SampleBank {
 
   private readonly queue: Array<() => Promise<void>> = [];
   private activeLoads = 0;
-  private readonly maxConcurrent = 6;
+  private readonly maxConcurrent = 3;
 
   private enqueue(task: () => Promise<void>): Promise<void> {
     return new Promise((resolve) => {
@@ -254,22 +270,24 @@ export class SampleBank {
       const next = this.queue.shift()!;
       this.activeLoads++;
       void next().finally(() => {
-        this.activeLoads--;
-        this.pumpQueue();
+        window.setTimeout(() => {
+          this.activeLoads--;
+          this.pumpQueue();
+        }, 35);
       });
     }
   }
 
   private async fetchDecode(ctx: BaseAudioContext, file: string): Promise<AudioBuffer | null> {
     const prefix = this.baseUrl.endsWith('/') ? this.baseUrl : `${this.baseUrl}/`;
-    for (let attempt = 0; attempt < 2; attempt++) {
+    for (let attempt = 0; attempt < 3; attempt++) {
       try {
         const res = await fetch(`${prefix}samples/${file}`);
         if (!res.ok) throw new Error(String(res.status));
         const arr = await res.arrayBuffer();
         return await ctx.decodeAudioData(arr);
       } catch {
-        if (attempt === 0) await new Promise((r) => setTimeout(r, 150));
+        if (attempt < 2) await new Promise((r) => setTimeout(r, 260 * (attempt + 1)));
       }
     }
     return null;

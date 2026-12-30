@@ -1,14 +1,15 @@
 /**
- * Vesper Real-Time Lookahead Scheduler & Offline Lossless WAV Renderer.
+ * Vesper Real-Time Lookahead Scheduler & Offline Lossless WAV Renderer (v2 Seamless Morph).
  *
- * Zero-crackle guarantees:
- *  - Monotonic `playEpoch` async cancellation guard (fixes Play->Pause race during sample decode!)
- *  - Smooth 0.35s fade-to-true-silence + AudioContext suspend on Pause (zero idle noise!)
- *  - Lookahead scheduling (1.8s ahead every 250ms) so live audio stays jitter-free even on phones
- *  - Supports Theory Companion 2-chord Loop-on-Tap (`loopRange`)
- *  - Identical rendering path for OfflineAudioContext WAV export!
+ * Key guarantees:
+ *  - `updateEveningSeamless()`: morphs upcoming harmonies on Gravity / Pace / Voice tweaks
+ *    WITHOUT closing AudioContext, cutting reverb tails, or resetting the clock!
+ *  - Non-interrupting `setLoopRange()`: toggling Study Loop never kills AudioContext or jumps
+ *    if already inside the bracket — playback smoothly wraps at the bracket end!
+ *  - Organic human piano phrasing (hand independence, micro-rubato, expressive roll, pedal foley)
+ *    & unhurried breathing Solaris steelpan ostinato!
  */
-import { stopAtTime } from '../core/composer';
+import { chordAtTime, stopAtTime } from '../core/composer';
 import {
   clamp,
   mod,
@@ -71,6 +72,7 @@ export class VesperPlayer {
     this.bank.setProgressListener(fn);
   }
 
+  /** Hard-replaces the evening (used for new seed, Atlas Home jump, or Sleep Coda). */
   setEvening(evening: ComposedEvening, seekSec?: number): void {
     this.evening = evening;
     this.loopRange = null;
@@ -81,20 +83,64 @@ export class VesperPlayer {
     this.lastStopIdx = -1;
 
     if (this.ctx) {
-      const activeVoices = this.activeVoicesIn(evening);
-      void this.bank.ensureVoices(this.ctx, activeVoices);
+      void this.bank.ensureVoices(this.ctx, this.activeVoicesIn(evening));
     }
 
     if (this.playing && this.ctx && this.bus) {
-      // Smoothly restart audio graph at the new evening/time
       void this.restartAt(target);
     }
   }
 
+  /**
+   * Seamlessly morphs upcoming harmonies in-place (Gravity, Suspension, Chromatic, Pace, Voice Mix)
+   * WITHOUT stopping AudioContext, cutting reverb tails, or resetting the timeline!
+   */
+  updateEveningSeamless(evening: ComposedEvening): void {
+    const curSec = this.getCurrentTime();
+    const active = chordAtTime(evening, curSec);
+    const keepIdx = active ? active.index : -1;
+
+    this.evening = evening;
+
+    // Preserve already-scheduled past/active chords & notes; clear only future indices so the new score plays next!
+    for (const idx of [...this.scheduledChords]) {
+      if (idx > keepIdx) this.scheduledChords.delete(idx);
+    }
+    this.scheduledNotes.clear();
+    for (let i = 0; i < evening.melody.length; i++) {
+      if (evening.melody[i].t <= curSec + 0.05) {
+        this.scheduledNotes.add(i);
+      }
+    }
+
+    if (this.ctx) {
+      void this.bank.ensureVoices(this.ctx, this.activeVoicesIn(evening));
+      if (this.bus && this.playing) {
+        const st = stopAtTime(evening, curSec);
+        this.bus.updateSpace(st.space, this.ctx.currentTime);
+        this.tickScheduler();
+      }
+    }
+  }
+
+  /**
+   * Non-interrupting Study Loop toggle: never kills AudioContext or cuts audio!
+   * If already inside `[startSec, endSec]`, lets the current chord finish naturally and wraps smoothly.
+   */
   setLoopRange(range: LoopRange | null): void {
     this.loopRange = range;
-    if (range) {
-      this.seek(range.startSec);
+    if (!range) return;
+    const cur = this.getCurrentTime();
+    if (cur < range.startSec - 0.1 || cur > range.endSec - 0.1) {
+      if (this.playing && this.ctx) {
+        // Gentle timeline glide without tearing down AudioContext or reverb tails!
+        this.audioOrigin = this.ctx.currentTime + 0.06 - range.startSec;
+        this.scheduledChords.clear();
+        this.scheduledNotes.clear();
+        this.tickScheduler();
+      } else {
+        this.pausedAt = range.startSec;
+      }
     }
   }
 
@@ -116,7 +162,7 @@ export class VesperPlayer {
     const out = {} as Record<VoiceKey, number>;
     for (const k of VOICE_KEYS) {
       const cur = this.voiceEnergy.get(k) ?? 0;
-      const decayed = this.playing ? cur * 0.93 : 0;
+      const decayed = this.playing ? cur * 0.935 : 0;
       this.voiceEnergy.set(k, decayed);
       out[k] = clamp(decayed, 0, 1);
     }
@@ -140,16 +186,19 @@ export class VesperPlayer {
       this.ctx = new AudioContext({ latencyHint: 'playback' });
     }
     await this.ctx.resume();
-    if (epoch !== this.playEpoch) return; // Cancelled while awaiting resume!
+    if (epoch !== this.playEpoch) return;
 
     const startFrom = this.pausedAt >= this.evening.totalSec - 0.4 ? 0 : this.pausedAt;
     const stop = stopAtTime(this.evening, startFrom);
     this.bus = createAcousticBus(this.ctx, stop.space, this.muted ? 0 : Math.pow(this.volume, 1.35));
 
-    // Kick off non-blocking CC0 sample bank decoding (playback starts immediately!)
-    void this.bank.ensureVoices(this.ctx, this.activeVoicesIn(this.evening));
+    // Load the active stop's voices first so startup stays lightweight & click-free
+    void this.bank.ensureVoices(this.ctx, this.activeVoicesInStop(stop)).then(() => {
+      if (this.ctx && this.evening && epoch === this.playEpoch) {
+        void this.bank.ensureVoices(this.ctx, this.activeVoicesIn(this.evening));
+      }
+    });
 
-    // Gentle 0.35s fade-in (zero start click)
     const now = this.ctx.currentTime;
     this.bus.gate.gain.setValueAtTime(0.0001, now);
     this.bus.gate.gain.linearRampToValueAtTime(1.0, now + 0.35);
@@ -217,14 +266,18 @@ export class VesperPlayer {
     await this.play();
   }
 
+  private activeVoicesInStop(stop: ComposedEvening['stops'][number]): VoiceKey[] {
+    const priority: VoiceKey[] = ['piano', 'strings', 'steelpan', 'harmonium', 'pipeOrgan', 'clarinet', 'glass', 'wood', 'sub'];
+    return priority.filter((k) => stop.mix[k] > 0.05);
+  }
+
   private activeVoicesIn(evening: ComposedEvening): VoiceKey[] {
-    const set = new Set<VoiceKey>();
-    for (const s of evening.stops) {
-      for (const k of VOICE_KEYS) {
-        if (s.mix[k] > 0.05) set.add(k);
-      }
+    const ordered: VoiceKey[] = [];
+    const priority: VoiceKey[] = ['piano', 'strings', 'steelpan', 'harmonium', 'pipeOrgan', 'clarinet', 'glass', 'wood', 'sub'];
+    for (const k of priority) {
+      if (evening.stops.some((s) => s.mix[k] > 0.05)) ordered.push(k);
     }
-    return [...set];
+    return ordered;
   }
 
   private tickScheduler(): void {
@@ -232,8 +285,8 @@ export class VesperPlayer {
     const nowAudio = this.ctx.currentTime;
     const curSec = nowAudio - this.audioOrigin;
 
-    // Handle Theory Companion Loop-on-Tap cleanly
-    if (this.loopRange && curSec >= this.loopRange.endSec - 0.15) {
+    // Handle Theory Companion Loop-on-Tap cleanly without destroying AudioContext!
+    if (this.loopRange && curSec >= this.loopRange.endSec - 0.18) {
       this.audioOrigin = nowAudio + 0.08 - this.loopRange.startSec;
       this.scheduledChords.clear();
       this.scheduledNotes.clear();
@@ -248,14 +301,13 @@ export class VesperPlayer {
         this.onEnded?.();
         return;
       }
-      // Loop smoothly back to beginning of evening
       this.audioOrigin = nowAudio + 0.4;
       this.scheduledChords.clear();
       this.scheduledNotes.clear();
       return;
     }
 
-    // Update room acoustics when crossing into a new Journey Stop
+    // Update room acoustics smoothly when crossing into a new Journey Stop
     const stop = stopAtTime(this.evening, Math.max(0, curSec));
     if (stop.index !== this.lastStopIdx) {
       this.lastStopIdx = stop.index;
@@ -308,26 +360,33 @@ export class VesperPlayer {
     const delayMs = live && ctx instanceof AudioContext ? Math.max(0, (t0 - ctx.currentTime) * 1000) : 0;
 
     // 1. Deep Sub-Bass
-    if (mix.sub > 0.04 && d > 0.24) {
+    if (mix.sub > 0.04 && d > 0.22) {
       const subMidi = bass > 41 ? bass - 12 : bass;
-      const v = mix.sub * (0.45 + 0.55 * d);
+      const v = mix.sub * (0.44 + 0.54 * d);
       triggerSub(ctx, bus, t0, subMidi, c.dur, v);
       if (live) this.bumpVoice('sub', v);
     }
 
-    // 2. Felt Piano (Open-10th LH + Suspension Resolution + Sympathetic Halo + Pedal Foley!)
+    // 2. Organic Felt Piano (Human chord-roll, hand separation, pedal foley, sympathetic halo!)
     if (mix.piano > 0.04) {
-      const baseVel = mix.piano * (0.44 + 0.36 * d);
+      const baseVel = mix.piano * (0.42 + 0.36 * d);
+      // Expressive organic roll: more intimate = gentler, wider unhurried hand roll
+      const roll = 0.026 + c.intimacy * 0.028 + (c.isArrival ? 0.018 : 0);
+      const j = () => (rnd() - 0.5) * 0.011;
+
       if (live) {
         this.bumpVoice('piano', baseVel);
-        triggerFoley(ctx, bus, this.bank, c.index % 2 === 0 ? 'pedalOn' : 'pedalOff', Math.max(0, t0 - 0.03), c.intimacy, c.index);
+        // Realistic sustain pedal lift + gentle re-depress on chord change
+        triggerFoley(ctx, bus, this.bank, 'pedalOff', Math.max(0, t0 - 0.09), c.intimacy, c.index);
+        triggerFoley(ctx, bus, this.bank, 'pedalOn', Math.max(0, t0 + 0.04), c.intimacy, c.index + 1);
         this.midi.sendNote(bass, baseVel * 0.85, c.dur, delayMs, 0);
-        this.midi.sendNote(u1, baseVel * 0.68, c.dur, delayMs + 35, 0);
-        this.midi.sendNote(u2, baseVel * 0.72, c.dur, delayMs + 70, 0);
+        this.midi.sendNote(u1, baseVel * 0.66, c.dur, delayMs + roll * 1000, 0);
+        this.midi.sendNote(u2, baseVel * 0.70, c.dur, delayMs + roll * 2000, 0);
       }
-      triggerPiano(ctx, bus, this.bank, t0, bass, c.dur * 1.08, baseVel * 0.88, -0.22, false);
-      triggerPiano(ctx, bus, this.bank, t0 + 0.035, u1, c.dur * 1.02, baseVel * 0.68, -0.05, false);
-      triggerPiano(ctx, bus, this.bank, t0 + 0.072, u2, c.dur * 0.98, baseVel * 0.72, 0.12, false);
+
+      triggerPiano(ctx, bus, this.bank, t0, bass, c.dur * 1.12, baseVel * (0.86 + (rnd() - 0.5) * 0.06), -0.22, false, c.intimacy);
+      triggerPiano(ctx, bus, this.bank, t0 + roll + j(), u1, c.dur * 1.04, baseVel * (0.64 + (rnd() - 0.5) * 0.07), -0.06, false, c.intimacy);
+      triggerPiano(ctx, bus, this.bank, t0 + roll * 2.05 + j(), u2, c.dur * 1.0, baseVel * (0.68 + (rnd() - 0.5) * 0.07), 0.10, false, c.intimacy);
 
       // Real Mid-Chord 4-3 / 9-8 Suspension Resolution!
       if (c.suspension) {
@@ -336,117 +395,133 @@ export class VesperPlayer {
         const stepDown = mod(c.suspension.heldPc - c.suspension.resolvePc);
         const resMidi = heldMidi - (stepDown <= 2 ? stepDown : 1);
         const resAt = t0 + c.dur * c.suspension.resolveAt * c.rubato;
-        triggerPiano(ctx, bus, this.bank, t0 + 0.105, heldMidi, c.dur * c.suspension.resolveAt, baseVel * 0.96, 0.25, true);
-        triggerPiano(ctx, bus, this.bank, resAt, resMidi, c.dur * (1 - c.suspension.resolveAt) + 0.4, baseVel * 0.82, 0.25, true);
+        triggerPiano(ctx, bus, this.bank, t0 + roll * 3.1 + j(), heldMidi, c.dur * c.suspension.resolveAt, baseVel * 0.94, 0.22, true, c.intimacy);
+        triggerPiano(ctx, bus, this.bank, resAt, resMidi, c.dur * (1 - c.suspension.resolveAt) + 0.5, baseVel * 0.78, 0.22, true, c.intimacy);
         if (live) {
-          this.midi.sendNote(heldMidi, baseVel * 0.9, c.dur * c.suspension.resolveAt, delayMs + 105, 0);
-          this.midi.sendNote(resMidi, baseVel * 0.8, c.dur * (1 - c.suspension.resolveAt), delayMs + c.dur * c.suspension.resolveAt * 1000, 0);
+          this.midi.sendNote(heldMidi, baseVel * 0.9, c.dur * c.suspension.resolveAt, delayMs + roll * 3100, 0);
+          this.midi.sendNote(resMidi, baseVel * 0.78, c.dur * (1 - c.suspension.resolveAt), delayMs + c.dur * c.suspension.resolveAt * 1000, 0);
         }
       } else {
-        // Cantabile top-voice balance (+3.5 dB clarity!)
-        triggerPiano(ctx, bus, this.bank, t0 + 0.108, u3, c.dur * 1.05, baseVel * 1.06, 0.25, true);
-        if (live) this.midi.sendNote(u3, baseVel * 1.0, c.dur, delayMs + 108, 0);
+        triggerPiano(ctx, bus, this.bank, t0 + roll * 3.15 + j(), u3, c.dur * 1.08, baseVel * 1.02, 0.22, true, c.intimacy);
+        if (live) this.midi.sendNote(u3, baseVel * 1.0, c.dur, delayMs + roll * 3150, 0);
       }
 
-      // Rippling inner LH accompaniment on active sections
-      if (d > 0.34 && c.dur > 3.2) {
-        const step = (c.dur / 4) * c.rubato;
-        const arp = [u1, u2, bass + 12, u2];
-        for (let s = 1; s < 4; s++) {
-          const at = t0 + s * step;
-          if (at < t0 + c.dur - 0.35) {
-            triggerPiano(ctx, bus, this.bank, at, arp[s % arp.length], step * 1.5, baseVel * (0.46 + 0.08 * s), -0.1 + s * 0.08, false);
+      // Gentle, expressive LH inner breath notes (sparse & lyrical, never mechanical!)
+      if (d > 0.36 && c.dur > 4.4) {
+        const breathStep = (c.dur / 4) * c.rubato;
+        const inner = [u1, u2, bass + 12];
+        const slots = d > 0.62 ? [1, 2, 3] : [1, 3];
+        for (const s of slots) {
+          const at = t0 + s * breathStep + (rnd() - 0.5) * 0.025;
+          if (at < t0 + c.dur - 0.55) {
+            const shape = s === 2 ? 0.54 : 0.44;
+            triggerPiano(
+              ctx,
+              bus,
+              this.bank,
+              at,
+              inner[(s + c.index) % inner.length],
+              breathStep * 1.75,
+              baseVel * shape * (0.92 + rnd() * 0.16),
+              -0.08 + s * 0.06,
+              false,
+              c.intimacy,
+            );
           }
         }
       }
 
       // Real-Time Sympathetic String Resonance Halo!
-      if (c.intimacy > 0.48) {
-        triggerSympatheticHalo(ctx, bus, t0 + 0.05, bass + 12, c.dur * 0.95, baseVel);
+      if (c.intimacy > 0.45) {
+        triggerSympatheticHalo(ctx, bus, t0 + 0.06, bass + 12, c.dur * 0.96, baseVel);
       }
       if (live) {
-        triggerFoley(ctx, bus, this.bank, 'damper', t0 + c.dur - 0.08, c.intimacy, c.index + 3);
+        triggerFoley(ctx, bus, this.bank, 'damper', t0 + c.dur - 0.12, c.intimacy, c.index + 3);
       }
     }
 
-    // 3. Chamber Strings (Senza-Vibrato -> Delayed Vibrato Bloom!)
-    if (mix.strings > 0.04 && d > 0.2) {
-      const sVel = mix.strings * smoothstep((d - 0.18) / 0.65) * 0.9;
+    // 3. Chamber Strings (3-chair seating + messa di voce + delayed vibrato bloom!)
+    if (mix.strings > 0.04 && d > 0.18) {
+      const sVel = mix.strings * smoothstep((d - 0.16) / 0.65) * 0.88;
       if (sVel > 0.04) {
         if (live) this.bumpVoice('strings', sVel);
-        triggerHeldVoice(ctx, bus, this.bank, 'strings', t0, u1, c.dur, sVel * 0.9, -0.36, false);
-        triggerHeldVoice(ctx, bus, this.bank, 'strings', t0 + 0.18, u2, c.dur * 0.95, sVel * 0.86, 0.34, false);
-        if (d > 0.52) {
-          triggerHeldVoice(ctx, bus, this.bank, 'strings', t0 + 0.32, u3 + 12, c.dur * 0.92, sVel * 0.72, 0.16, false);
+        // Cello (right-center), Viola (center-left), Violin I (left)
+        triggerHeldVoice(ctx, bus, this.bank, 'strings', t0, u1, c.dur, sVel * 0.88, 0.28, false);
+        triggerHeldVoice(ctx, bus, this.bank, 'strings', t0 + 0.22, u2, c.dur * 0.95, sVel * 0.84, -0.24, false);
+        if (d > 0.48) {
+          triggerHeldVoice(ctx, bus, this.bank, 'strings', t0 + 0.42, u3 + 12, c.dur * 0.90, sVel * 0.68, -0.44, false);
         }
-        if (c.suspension && d > 0.42) {
+        if (c.suspension && d > 0.38) {
           const diffUp = mod(c.suspension.heldPc - u3);
           const hM = u3 + (diffUp > 6 ? diffUp - 12 : diffUp);
           const split = c.dur * c.suspension.resolveAt;
-          triggerHeldVoice(ctx, bus, this.bank, 'strings', t0, hM, split, sVel * 0.78, 0.44, true);
-          triggerHeldVoice(ctx, bus, this.bank, 'strings', t0 + split - 0.15, hM - 1, c.dur - split + 0.2, sVel * 0.72, 0.44, true);
+          triggerHeldVoice(ctx, bus, this.bank, 'strings', t0, hM, split, sVel * 0.76, -0.38, true);
+          triggerHeldVoice(ctx, bus, this.bank, 'strings', t0 + split - 0.18, hM - 1, c.dur - split + 0.25, sVel * 0.70, -0.38, true);
         }
       }
     }
 
-    // 4. Bellows Harmonium & Quiet Pipe Organ (now cleanly separated!)
+    // 4. Bellows Harmonium & Quiet Pipe Organ
     if (mix.harmonium > 0.04 && d > 0.16) {
-      const hVel = mix.harmonium * (0.36 + 0.54 * d);
+      const hVel = mix.harmonium * (0.36 + 0.52 * d);
       if (live) this.bumpVoice('harmonium', hVel);
-      triggerHeldVoice(ctx, bus, this.bank, 'harmonium', t0, bass + 12, c.dur, hVel, -0.2, false);
-      triggerHeldVoice(ctx, bus, this.bank, 'harmonium', t0 + 0.12, u2, c.dur * 0.96, hVel * 0.76, 0.2, false);
+      triggerHeldVoice(ctx, bus, this.bank, 'harmonium', t0, bass + 12, c.dur, hVel, -0.18, false);
+      triggerHeldVoice(ctx, bus, this.bank, 'harmonium', t0 + 0.16, u2, c.dur * 0.95, hVel * 0.74, 0.18, false);
     }
 
     if (mix.pipeOrgan > 0.04 && d > 0.12) {
-      const oVel = mix.pipeOrgan * (0.34 + 0.5 * d);
+      const oVel = mix.pipeOrgan * (0.34 + 0.48 * d);
       if (live) this.bumpVoice('pipeOrgan', oVel);
       triggerHeldVoice(ctx, bus, this.bank, 'pipeOrgan', t0, bass + 12, c.dur * 1.02, oVel, 0, false);
-      if (d > 0.4) {
-        triggerHeldVoice(ctx, bus, this.bank, 'pipeOrgan', t0 + 0.15, u1, c.dur * 0.96, oVel * 0.72, -0.15, false);
+      if (d > 0.38) {
+        triggerHeldVoice(ctx, bus, this.bank, 'pipeOrgan', t0 + 0.18, u1, c.dur * 0.95, oVel * 0.70, -0.14, false);
       }
     }
 
     // 5. Breathy Tape Clarinet (enters with organic rests on alternating phrases)
-    if (mix.clarinet > 0.06 && d > 0.28 && c.index % 2 === 0) {
-      const cVel = mix.clarinet * (0.45 + 0.45 * d);
+    if (mix.clarinet > 0.06 && d > 0.26 && c.index % 2 === 0) {
+      const cVel = mix.clarinet * (0.45 + 0.44 * d);
       if (live) this.bumpVoice('clarinet', cVel);
-      triggerHeldVoice(ctx, bus, this.bank, 'clarinet', t0 + 0.25, u2, c.dur * 0.72, cVel, -0.18, true);
+      triggerHeldVoice(ctx, bus, this.bank, 'clarinet', t0 + 0.32, u2, c.dur * 0.72, cVel, -0.16, true);
     }
 
-    // 6. Orbital Steelpan & Hollow Wood Ostinato Pulses
+    // 6. Orbital Steelpan (Unhurried, breathing Solaris ostinato — spacious, never rushed!)
     if (mix.steelpan > 0.06) {
-      const step = 0.25 * c.rubato;
+      const step = 0.36 * c.rubato;
       const pool = [u1, u2, u3, u1 + 12];
       const count = Math.floor(c.dur / step);
-      if (live) this.bumpVoice('steelpan', mix.steelpan * (0.5 + 0.5 * d));
+      if (live) this.bumpVoice('steelpan', mix.steelpan * (0.48 + 0.48 * d));
       for (let s = 0; s < count; s++) {
         const beat = s % 8;
+        // Spacious hypnotic Solaris pattern: 0, 3, 5 (and occasional 6 on fuller sections), letting echo bloom!
         const carry =
-          beat === 0 || beat === 3 || beat === 4 || beat === 6 || (d > 0.55 && beat === 2) || (d > 0.72 && beat === 7);
+          beat === 0 || beat === 3 || beat === 5 || (d > 0.56 && beat === 6) || (d > 0.74 && beat === 2);
         if (!carry) continue;
-        const m = pool[(beat === 0 ? 0 : beat === 3 ? 2 : beat === 4 ? 1 : 3) % pool.length];
-        const pVel = mix.steelpan * (beat === 0 ? 0.86 : beat === 4 ? 0.72 : 0.54) * (0.52 + 0.48 * d);
-        triggerMallet(ctx, bus, this.bank, 'steelpan', t0 + s * step + (rnd() - 0.5) * 0.008, m, pVel, beat % 2 ? 0.28 : -0.28);
+        // Natural dynamic ebb/flow over the long 9s chord
+        const wave = 0.78 + 0.22 * Math.sin((s / Math.max(1, count)) * Math.PI);
+        const m = pool[(beat === 0 ? 0 : beat === 3 ? 2 : beat === 5 ? 1 : 3) % pool.length];
+        const pVel = mix.steelpan * (beat === 0 ? 0.82 : beat === 5 ? 0.68 : 0.52) * (0.5 + 0.45 * d) * wave;
+        triggerMallet(ctx, bus, this.bank, 'steelpan', t0 + s * step + (rnd() - 0.5) * 0.012, m, pVel, beat % 2 ? 0.26 : -0.26);
       }
     }
 
-    if (mix.wood > 0.06 && d > 0.25) {
-      const step = 0.375 * c.rubato;
+    if (mix.wood > 0.06 && d > 0.24) {
+      const step = 0.48 * c.rubato;
       const pool = [u1, u2, u3];
       const count = Math.floor(c.dur / step);
       if (live) this.bumpVoice('wood', mix.wood * d);
       for (let s = 0; s < count; s++) {
-        if (s % 3 !== 0 && !(d > 0.6 && s % 3 === 2)) continue;
+        if (s % 3 !== 0 && !(d > 0.62 && s % 3 === 2)) continue;
         const m = pool[s % pool.length];
-        triggerMallet(ctx, bus, this.bank, 'wood', t0 + s * step + (rnd() - 0.5) * 0.01, m, mix.wood * (0.45 + 0.4 * d), s % 2 ? -0.32 : 0.32);
+        triggerMallet(ctx, bus, this.bank, 'wood', t0 + s * step + (rnd() - 0.5) * 0.012, m, mix.wood * (0.42 + 0.38 * d), s % 2 ? -0.3 : 0.3);
       }
     }
 
     // 7. Bowed Glass Shimmer
-    if (mix.glass > 0.06 && d > 0.28) {
-      const gVel = mix.glass * d * 0.85;
+    if (mix.glass > 0.06 && d > 0.26) {
+      const gVel = mix.glass * d * 0.82;
       if (live) this.bumpVoice('glass', gVel);
-      triggerHeldVoice(ctx, bus, this.bank, 'glass', t0 + 0.25, u3 + 12, c.dur * 0.9, gVel, -0.4, false);
+      triggerHeldVoice(ctx, bus, this.bank, 'glass', t0 + 0.3, u3 + 12, c.dur * 0.9, gVel, -0.38, false);
     }
   }
 
@@ -462,22 +537,22 @@ export class VesperPlayer {
     const delayMs = live && ctx instanceof AudioContext ? Math.max(0, (when - ctx.currentTime) * 1000) : 0;
 
     if (mix.piano > 0.22) {
-      const v = n.vel * mix.piano * 1.14;
-      triggerPiano(ctx, bus, this.bank, when, n.midi, n.dur * 1.15, v, 0.14, true);
+      const v = n.vel * mix.piano * 1.12;
+      triggerPiano(ctx, bus, this.bank, when, n.midi, n.dur * 1.18, v, 0.14, true, chord.intimacy);
       if (live) {
         this.bumpVoice('piano', v);
         this.midi.sendNote(n.midi, v, n.dur, delayMs, 1);
       }
     } else if (mix.clarinet > 0.35) {
-      const v = n.vel * mix.clarinet * 0.95;
-      triggerHeldVoice(ctx, bus, this.bank, 'clarinet', when, n.midi, n.dur * 1.05, v, 0.12, true);
+      const v = n.vel * mix.clarinet * 0.94;
+      triggerHeldVoice(ctx, bus, this.bank, 'clarinet', when, n.midi, n.dur * 1.08, v, 0.12, true);
       if (live) {
         this.bumpVoice('clarinet', v);
         this.midi.sendNote(n.midi, v, n.dur, delayMs, 1);
       }
     } else if (mix.strings > 0.28) {
-      const v = n.vel * mix.strings * 0.92;
-      triggerHeldVoice(ctx, bus, this.bank, 'strings', when, n.midi, n.dur * 1.1, v, 0.12, true);
+      const v = n.vel * mix.strings * 0.9;
+      triggerHeldVoice(ctx, bus, this.bank, 'strings', when, n.midi, n.dur * 1.15, v, -0.14, true);
       if (live) {
         this.bumpVoice('strings', v);
         this.midi.sendNote(n.midi, v, n.dur, delayMs, 1);
@@ -486,8 +561,8 @@ export class VesperPlayer {
 
     // Arvo Pärt Tintinnabuli accompanying triad T-voice!
     if (n.tintinnabuliMidi !== undefined && mix.strings > 0.2 && chord.density > 0.3) {
-      const tv = n.vel * mix.strings * 0.72;
-      triggerHeldVoice(ctx, bus, this.bank, 'strings', when + 0.06, n.tintinnabuliMidi, n.dur * 1.25, tv, -0.26, true);
+      const tv = n.vel * mix.strings * 0.7;
+      triggerHeldVoice(ctx, bus, this.bank, 'strings', when + 0.06, n.tintinnabuliMidi, n.dur * 1.25, tv, 0.24, true);
       if (live) this.midi.sendNote(n.tintinnabuliMidi, tv, n.dur, delayMs + 60, 2);
     }
   }
@@ -495,7 +570,7 @@ export class VesperPlayer {
   /** Renders the entire composed evening to a lossless 44.1 kHz 16-bit stereo WAV Blob. */
   async renderOfflineWav(evening: ComposedEvening): Promise<Blob> {
     const rate = 44100;
-    const totalSec = Math.min(evening.totalSec + 4.5, 420); // Cap at 7 min to keep browser RAM safe
+    const totalSec = Math.min(evening.totalSec + 4.5, 420);
     const off = new OfflineAudioContext(2, Math.ceil(totalSec * rate), rate);
     const bus = createAcousticBus(off, evening.stops[0].space, 0.9);
 

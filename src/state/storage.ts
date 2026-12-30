@@ -10,6 +10,8 @@ export interface SavedState {
   wanderRadius: number;
   seed: number;
   gravityBias: number;
+  suspensionBias: number;
+  chromaticBias: number;
   modeOverride: ModeKey | 'auto';
   paceScale: number;
 }
@@ -28,7 +30,7 @@ export interface LovedMoment {
   suspensionRate: number;
 }
 
-const STATE_KEY = 'vesper.state.v1';
+const STATE_KEY = 'vesper.state.v2';
 const MOMENTS_KEY = 'vesper.moments.v1';
 
 const VALID_MODES = new Set<string>(['auto', 'aeolian', 'dorian', 'mixolydian', 'lydian', 'ionian', 'phrygian']);
@@ -39,11 +41,13 @@ export const DEFAULT_STATE: SavedState = {
   wanderRadius: 0.42,
   seed: 1042,
   gravityBias: 0.66,
+  suspensionBias: 0.55,
+  chromaticBias: 0.50,
   modeOverride: 'auto',
   paceScale: 1.0,
 };
 
-/** Parses shareable URL hash `#x=475&y=205&w=0.42&s=1042&g=0.66&m=auto` if present, else localStorage. */
+/** Parses shareable URL hash `#x=475&y=205&w=0.42&s=1042&g=0.66&su=0.55&ch=0.50&m=auto` if present, else localStorage. */
 export function loadInitialState(): SavedState {
   if (typeof window !== 'undefined' && window.location.hash.length > 2) {
     const p = new URLSearchParams(window.location.hash.slice(1));
@@ -52,6 +56,8 @@ export function loadInitialState(): SavedState {
     const w = Number(p.get('w'));
     const s = Number(p.get('s'));
     const g = Number(p.get('g'));
+    const su = Number(p.get('su'));
+    const ch = Number(p.get('ch'));
     const m = p.get('m') ?? 'auto';
     if (Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(s)) {
       return {
@@ -60,6 +66,8 @@ export function loadInitialState(): SavedState {
         wanderRadius: Number.isFinite(w) ? clamp(w, 0, 1) : DEFAULT_STATE.wanderRadius,
         seed: Math.max(1, Math.floor(s)),
         gravityBias: Number.isFinite(g) ? clamp(g, 0, 1) : DEFAULT_STATE.gravityBias,
+        suspensionBias: Number.isFinite(su) ? clamp(su, 0, 1) : DEFAULT_STATE.suspensionBias,
+        chromaticBias: Number.isFinite(ch) ? clamp(ch, 0, 1) : DEFAULT_STATE.chromaticBias,
         modeOverride: VALID_MODES.has(m) ? (m as ModeKey | 'auto') : 'auto',
         paceScale: 1.0,
       };
@@ -76,7 +84,9 @@ export function loadInitialState(): SavedState {
         homeY: clamp(Number(parsed.homeY ?? DEFAULT_STATE.homeY), 30, ATLAS_HEIGHT - 30),
         wanderRadius: clamp(Number(parsed.wanderRadius ?? DEFAULT_STATE.wanderRadius), 0, 1),
         gravityBias: clamp(Number(parsed.gravityBias ?? DEFAULT_STATE.gravityBias), 0, 1),
-        paceScale: clamp(Number(parsed.paceScale ?? 1.0), 0.6, 1.6),
+        suspensionBias: clamp(Number(parsed.suspensionBias ?? DEFAULT_STATE.suspensionBias), 0, 1),
+        chromaticBias: clamp(Number(parsed.chromaticBias ?? DEFAULT_STATE.chromaticBias), 0, 1),
+        paceScale: clamp(Number(parsed.paceScale ?? 1.0), 0.65, 1.6),
       };
     }
   } catch {
@@ -94,7 +104,7 @@ export function persistState(s: SavedState): void {
 }
 
 export function buildShareUrl(s: SavedState): string {
-  const hash = `#x=${Math.round(s.homeX)}&y=${Math.round(s.homeY)}&w=${s.wanderRadius.toFixed(2)}&s=${s.seed}&g=${s.gravityBias.toFixed(2)}&m=${s.modeOverride}`;
+  const hash = `#x=${Math.round(s.homeX)}&y=${Math.round(s.homeY)}&w=${s.wanderRadius.toFixed(2)}&s=${s.seed}&g=${s.gravityBias.toFixed(2)}&su=${s.suspensionBias.toFixed(2)}&ch=${s.chromaticBias.toFixed(2)}&m=${s.modeOverride}`;
   return `${window.location.origin}${window.location.pathname}${hash}`;
 }
 

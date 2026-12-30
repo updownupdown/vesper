@@ -4,10 +4,10 @@
 :root {
   --bg: #0b0f18;
   --surface: #121825;
-  --surface-glass: rgba(15, 20, 32, 0.82);
-  --surface-elevated: rgba(22, 29, 44, 0.92);
+  --surface-glass: rgba(13, 18, 30, 0.80);
+  --surface-elevated: rgba(18, 24, 38, 0.94);
   --border: rgba(224, 218, 204, 0.12);
-  --border-strong: rgba(232, 206, 152, 0.34);
+  --border-strong: rgba(232, 206, 152, 0.36);
   --text: #f2ede4;
   --text-soft: #c2cad8;
   --text-muted: #939eb2;
@@ -58,7 +58,7 @@ button {
   font-variant-numeric: tabular-nums;
 }
 
-/* ---- Shell Layout ---- */
+/* ---- Shell & Desktop Split-Screen Layout ---- */
 .app-shell {
   position: relative;
   display: flex;
@@ -69,12 +69,76 @@ button {
   overflow: hidden;
 }
 
-.stage-wrap {
-  position: relative;
+.workspace-split {
+  display: flex;
   flex: 1;
   min-height: 0;
   width: 100%;
   overflow: hidden;
+}
+
+.atlas-sidebar {
+  width: 368px;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  background: #0a0e17;
+  border-right: 1px solid var(--border);
+  min-height: 0;
+  overflow: hidden;
+}
+
+@media (min-width: 1380px) {
+  .atlas-sidebar {
+    width: 400px;
+  }
+}
+
+.sidebar-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 16px 10px;
+  border-bottom: 1px solid rgba(224, 218, 204, 0.08);
+  flex-shrink: 0;
+}
+
+.sidebar-brand {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.sidebar-kicker {
+  font-size: 12px;
+  color: var(--text-muted);
+  letter-spacing: 0.04em;
+}
+
+.stage-wrap {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.land-stage-col {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.land-canvas-slot {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  width: 100%;
 }
 
 /* ---- Top Floating Minimal Bar ---- */
@@ -110,7 +174,7 @@ button {
 .brand-name {
   font-weight: 600;
   font-size: 14px;
-  letter-spacing: 0.04em;
+  letter-spacing: 0.03em;
   color: var(--text);
 }
 
@@ -189,27 +253,30 @@ button {
   cursor: pointer;
 }
 
-/* ---- Floating Chord & Theory Whisper Card ---- */
+/* ---- Floating Chord & Theory Companion Card (Desktop Overlaid over Lower Sky/Hills!) ---- */
 .whisper-wrap {
-  position: relative;
-  z-index: 15;
-  padding: 0 16px 10px;
-  margin-top: -8px;
-  background: linear-gradient(180deg, rgba(11, 15, 24, 0) 0%, rgba(11, 15, 24, 0.94) 26%, var(--bg) 100%);
+  position: absolute;
+  left: 18px;
+  right: 18px;
+  bottom: 14px;
+  z-index: 16;
+  pointer-events: none;
 }
 
 .whisper-card {
-  max-width: 940px;
+  pointer-events: auto;
+  max-width: 820px;
   margin: 0 auto;
   padding: 12px 16px;
   border-radius: 16px;
-  background: var(--surface-glass);
-  border: 1px solid var(--border);
+  background: rgba(12, 17, 29, 0.78);
+  border: 1px solid rgba(224, 218, 204, 0.15);
   backdrop-filter: blur(18px);
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 16px;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.34);
 }
 
 .whisper-main {
@@ -272,10 +339,10 @@ button {
 .form-track {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   flex-wrap: wrap;
   justify-content: flex-end;
-  max-width: 340px;
+  max-width: 320px;
 }
 
 .form-dot-btn {
@@ -296,8 +363,8 @@ button {
 
 .form-dot-btn.active {
   color: var(--text);
-  background: rgba(230, 198, 135, 0.14);
-  border-color: rgba(230, 198, 135, 0.35);
+  background: rgba(230, 198, 135, 0.15);
+  border-color: rgba(230, 198, 135, 0.38);
 }
 
 .form-dot {
@@ -305,6 +372,96 @@ button {
   height: 6px;
   border-radius: 50%;
   background: currentColor;
+}
+
+/* Mobile 3-Curve Arc inside Theory Card */
+.mobile-arc-box {
+  width: 100%;
+  display: grid;
+  grid-template-columns: 56px 1fr;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 0 2px;
+}
+
+.mobile-arc-legend {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 12px;
+  line-height: 1.2;
+}
+
+.mobile-arc-svg {
+  width: 100%;
+  height: 44px;
+  display: block;
+}
+
+/* ---- Expanded Harmonic Gravity Popover ---- */
+.gravity-popover {
+  position: fixed;
+  left: 16px;
+  bottom: 76px;
+  z-index: 35;
+  width: min(356px, calc(100vw - 24px));
+  padding: 14px 16px;
+  border-radius: 16px;
+  background: rgba(14, 19, 32, 0.96);
+  border: 1px solid var(--border-strong);
+  backdrop-filter: blur(20px);
+  box-shadow: 0 18px 44px rgba(0, 0, 0, 0.52);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.gravity-pop-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.gravity-pop-desc {
+  margin: 0;
+  font-size: 12px;
+  color: var(--text-soft);
+  line-height: 1.4;
+}
+
+.gravity-presets {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 6px;
+}
+
+.gravity-presets .choice-pill {
+  padding: 6px 4px;
+  text-align: center;
+}
+
+.gravity-slider-row {
+  display: grid;
+  grid-template-columns: 82px 1fr 38px;
+  align-items: center;
+  gap: 10px;
+  font-size: 12px;
+  color: var(--text-soft);
+}
+
+.gravity-slider-row .mono {
+  text-align: right;
+  color: var(--text);
+}
+
+.gravity-breath-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 6px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
 }
 
 /* ---- Bottom Transport Dock ---- */
@@ -315,8 +472,9 @@ button {
   justify-content: space-between;
   gap: 12px;
   padding: 10px 18px max(12px, env(safe-area-inset-bottom));
-  background: rgba(11, 15, 24, 0.96);
+  background: rgba(10, 14, 23, 0.96);
   border-top: 1px solid var(--border);
+  flex-shrink: 0;
 }
 
 .dock-left,
@@ -335,6 +493,31 @@ button {
 
 .dock-right {
   justify-content: flex-end;
+}
+
+.gravity-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 12px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.045);
+  border: 1px solid var(--border);
+  font-size: 12px;
+  color: var(--text-soft);
+  transition: border-color 0.18s ease, background 0.18s ease, color 0.18s ease;
+}
+
+.gravity-trigger:hover,
+.gravity-trigger.active {
+  border-color: var(--border-strong);
+  background: rgba(230, 198, 135, 0.12);
+  color: var(--text);
+}
+
+.gravity-word {
+  color: var(--gold);
+  font-size: 12px;
 }
 
 .play-btn {
@@ -357,18 +540,6 @@ button {
 
 .play-btn:active {
   transform: scale(0.97);
-}
-
-.gravity-group {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  padding: 5px 11px;
-  border-radius: 999px;
-  background: rgba(255, 255, 255, 0.04);
-  border: 1px solid var(--border);
-  font-size: 12px;
-  color: var(--text-soft);
 }
 
 .vesper-slider {
@@ -400,13 +571,23 @@ button {
   cursor: pointer;
 }
 
-/* ---- Topographic Harmonic Atlas View ---- */
-.atlas-wrap {
-  position: relative;
+/* ---- Topographic Harmonic Atlas Panel (Sidebar & Full Mobile Modes) ---- */
+.atlas-panel {
+  flex: 1;
+  min-height: 0;
   width: 100%;
-  height: 100%;
+  display: flex;
+  flex-direction: column;
   overflow: hidden;
   user-select: none;
+}
+
+.atlas-map-stage {
+  position: relative;
+  flex: 1;
+  min-height: 220px;
+  width: 100%;
+  overflow: hidden;
 }
 
 .atlas-canvas,
@@ -417,44 +598,43 @@ button {
   height: 100%;
 }
 
+.atlas-dock-footer {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px 12px;
+  background: rgba(10, 14, 23, 0.94);
+  border-top: 1px solid rgba(224, 218, 204, 0.09);
+  flex-shrink: 0;
+}
+
 .atlas-dna-card {
-  position: absolute;
-  right: 18px;
-  bottom: 72px;
-  width: 276px;
-  padding: 13px 14px;
-  border-radius: 16px;
-  background: var(--surface-elevated);
+  padding: 11px 13px;
+  border-radius: 14px;
+  background: rgba(20, 27, 42, 0.84);
   border: 1px solid var(--border);
-  backdrop-filter: blur(18px);
-  z-index: 12;
 }
 
 .atlas-wander-bar {
-  position: absolute;
-  left: 18px;
-  bottom: 16px;
   display: flex;
   align-items: center;
-  gap: 12px;
-  padding: 9px 14px;
+  gap: 10px;
+  padding: 8px 13px;
   border-radius: 999px;
-  background: var(--surface-elevated);
+  background: rgba(20, 27, 42, 0.84);
   border: 1px solid var(--border);
-  backdrop-filter: blur(16px);
-  z-index: 12;
   font-size: 12px;
   color: var(--text-soft);
 }
 
 .dna-bar-row {
   display: grid;
-  grid-template-columns: 78px 1fr 34px;
+  grid-template-columns: 74px 1fr 34px;
   align-items: center;
   gap: 8px;
   font-size: 12px;
   color: var(--text-soft);
-  margin-top: 6px;
+  margin-top: 5px;
 }
 
 .dna-bar-track {
@@ -657,26 +837,37 @@ button {
   pointer-events: none;
 }
 
-/* ---- Mobile 390x844 Polish ---- */
+/* ---- Mobile & Tablet (< 1024px) Responsive Layout ---- */
+@media (max-width: 1023px) {
+  .whisper-wrap {
+    position: relative;
+    left: auto;
+    right: auto;
+    bottom: auto;
+    padding: 0 10px 8px;
+    margin-top: -12px;
+    background: linear-gradient(180deg, rgba(11, 15, 24, 0) 0%, rgba(11, 15, 24, 0.96) 18%, var(--bg) 100%);
+    flex-shrink: 0;
+  }
+  .whisper-card {
+    flex-direction: column;
+    align-items: flex-start;
+    padding: 11px 13px;
+    gap: 8px;
+    box-shadow: none;
+  }
+  .form-track {
+    justify-content: flex-start;
+    max-width: 100%;
+  }
+}
+
 @media (max-width: 640px) {
   .top-bar {
     padding: max(10px, env(safe-area-inset-top)) 10px 8px;
   }
   .brand-meta {
     display: none;
-  }
-  .whisper-wrap {
-    padding: 0 10px 8px;
-  }
-  .whisper-card {
-    flex-direction: column;
-    align-items: flex-start;
-    padding: 10px 12px;
-    gap: 8px;
-  }
-  .form-track {
-    justify-content: flex-start;
-    max-width: 100%;
   }
   .transport-dock {
     padding: 8px 12px max(10px, env(safe-area-inset-bottom));
@@ -688,15 +879,11 @@ button {
   .dock-right {
     flex: 0 0 auto;
   }
-  .gravity-group {
-    padding: 5px 8px;
-    gap: 6px;
+  .gravity-trigger {
+    padding: 6px 10px;
+    gap: 5px;
   }
-  .gravity-group .vesper-slider {
-    width: 62px !important;
-  }
-  .gravity-label-text,
-  .gravity-word,
+  .gravity-trigger-title,
   .dock-total,
   .vol-slider-desktop {
     display: none;
@@ -704,16 +891,10 @@ button {
   .dock-clock {
     min-width: 34px;
   }
-  .atlas-dna-card {
+  .gravity-popover {
     left: 12px;
     right: 12px;
-    bottom: 66px;
     width: auto;
-  }
-  .atlas-wander-bar {
-    left: 12px;
-    right: 12px;
-    bottom: 12px;
-    justify-content: space-between;
+    bottom: 72px;
   }
 }
